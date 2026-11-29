@@ -1,0 +1,176 @@
+"""Offline tests for the press test (no ROS graph, no sim). The Pinocchio tests skip when it or xacro is missing."""
+import shutil
+import subprocess
+import sys
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "ur_force_control"))
+sys.path.insert(0, str(REPO / "testing"))
+import press_ab  # noqa: E402
+from ur_force_control.press_core import (PressConfig, PressTrial, contact_stiffness, ik_step, metrics,  # noqa: E402
+                                         pinocchio_fk, rotation_error, summarize)
+
+CFG = PressConfig()
+
+
+def simulate(mode, cfg=CFG, ke=2e4, delay=2, dt=0.01):
+    """The tool on a spring surface; the force reaches the controller `delay` ticks late."""
+    trial = PressTrial(mode, cfg)
+    pipe = deque([0.0] * delay)
+    times, forces, zs, t = [], [], [], 0.0
+    while True:
+        z = trial.step(t, dt, pipe[0] if delay else (forces[-1] if forces else 0.0), 0.0)
+        if z is None:
+            return trial, times, forces, zs
+        f = ke * max(0.0, cfg.surface_z - z)
+        if delay:
+            pipe.popleft()
+            pipe.append(f)
+        t += dt
+        times.append(t)
+        forces.append(f)
+        zs.append(z)
+
+
+def test_admittance_settles_at_target_force():
+    trial, t, f, z = simulate("admittance")
+    m = metrics(t, f, CFG)
+    assert not trial.aborted and not trial.hit_depth_limit and m["passed"], m
+    assert abs(m["steady_mean_n"] - 5.0) < 0.05
+
+
+def test_free_space_speed_is_force_over_damping():
+    trial = PressTrial("admittance", CFG)
+    z = [trial.step(i * 0.01, 0.01, 0.0, 0.0) for i in range(100)]
+    assert np.isclose((z[50] - z[99]) / (49 * 0.01), CFG.speed, rtol=1e-3)
+
+
+def test_position_mode_stops_at_overshoot_and_exceeds_target_on_stiff_face():
+    trial, t, f, z = simulate("position")
+    assert np.isclose(min(z), CFG.surface_z - CFG.overshoot)
+    m = metrics(t, f, CFG)
+    assert np.isclose(m["steady_mean_n"], 2e4 * CFG.overshoot) and not m["passed"]
+
+
+def test_admittance_depth_limit_without_contact():
+    trial, t, f, z = simulate("admittance", ke=0.0)
+    assert trial.hit_depth_limit and np.isclose(min(z), CFG.surface_z - CFG.max_depth)
+    assert metrics(t, f, CFG)["invalid"] == "no contact"
+
+
+@pytest.mark.parametrize("force,age,reason", [
+    (0.0, 0.2, "no force measurement"), (float("nan"), 0.0, "no force measurement"), (61.0, 0.0, "force limit")])
+def test_aborts(force, age, reason):
+    trial = PressTrial("admittance", CFG)
+    assert trial.step(0.0, 0.01, force, age) is None and trial.aborted == reason
+    assert trial.step(0.01, 0.01, 0.0, 0.0) is None          # stays aborted
+    assert not metrics([14.0] * 500, [5.0] * 500, CFG, aborted=trial.aborted)["passed"]
+
+
+def test_long_tick_is_clamped():
+    trial = PressTrial("position", CFG)
+    z0 = trial.z
+    assert np.isclose(z0 - trial.step(0.0, 5.0, 0.0, 0.0), CFG.speed * 0.02)
+
+
+@pytest.mark.parametrize("kw", [dict(mass=2.0), dict(duration=5.0), dict(f_target=0.0)])
+def test_bad_config_rejected(kw):
+    with pytest.raises(ValueError):
+        PressConfig(**kw).check()
+
+
+def test_metrics_rules():
+    t = np.linspace(0, 15, 1500)
+    good = np.full(1500, 5.0)
+    assert metrics(t, good, CFG)["passed"]
+    spike = good.copy()
+    spike[10] = 16.0
+    assert not metrics(t, spike, CFG)["passed"]
+    assert not metrics(t, good + 1.2, CFG)["passed"]
+    assert not metrics(t, good + np.tile([-0.6, 0.6], 750), CFG)["passed"]
+    assert "samples" in metrics(t[::100], good[::100], CFG)["invalid"]
+    assert metrics([], [], CFG)["invalid"]
+
+
+def test_summary_goal_needs_nine_of_ten():
+    def row(mode, passed, invalid=""):
+        return dict(mode=mode, passed=passed, invalid=invalid, peak_n=6.0, steady_mean_n=5.0, steady_std_n=0.1)
+    rows = [row("admittance", True)] * 9 + [row("admittance", False, "force limit")]
+    s = summarize(rows + [row("position", False)])
+    assert s["admittance"]["goal_met"] and s["admittance"]["valid"] == 9
+    assert not summarize(rows[1:] + [row("admittance", False)])["admittance"]["goal_met"]
+    assert not summarize(rows[:9])["admittance"]["goal_met"]          # an unfinished run does not count
+
+
+def test_contact_stiffness_fit_ignores_free_space_and_needs_points():
+    d = np.linspace(-0.002, 0.002, 200)
+    f = np.where(d > 0, 2e4 * d + 0.5, 0.0)
+    k, n = contact_stiffness(d, f)
+    assert n >= 15 and np.isclose(k, 2e4)
+    assert contact_stiffness(d[:100], f[:100]) == (None, 0)
+
+
+def test_compliant_world_replaces_only_the_pressed_wall():
+    import xml.etree.ElementTree as ET
+    w = ET.fromstring(press_ab.compliant_world(press_ab.WORLD.read_text(), 20000.0, CFG.surface_z)).find("world")
+    names = [c.get("name") for m in w.findall("model") if m.get("name") == "peg_fixture" for c in m.iter("collision")]
+    assert "wall_px_c" not in names and {"wall_nx_c", "wall_py_c", "wall_ny_c", "hole_floor_c"} <= set(names)
+    (pad,) = [m for m in w.findall("model") if m.get("name") == "press_pad"]
+    z = float(pad.findtext("pose").split()[2])
+    assert np.isclose(z + press_ab.PAD_THICKNESS / 2, CFG.surface_z)
+    plugin = pad.find("plugin")
+    assert float(plugin.findtext("p_gain")) == 20000.0
+    assert np.isclose(float(plugin.findtext("initial_position")), 0.2 * 9.81 / 20000.0)
+    with pytest.raises(ValueError):
+        press_ab.compliant_world("<sdf><world></world></sdf>", 2e4, 1.135)
+
+
+def cartesian_fk(q):
+    """A 6-axis gantry: position = q[:3], small rotations = q[3:]."""
+    x, y, z = q[3:]
+    rx = np.array([[1, 0, 0], [0, np.cos(x), -np.sin(x)], [0, np.sin(x), np.cos(x)]])
+    ry = np.array([[np.cos(y), 0, np.sin(y)], [0, 1, 0], [-np.sin(y), 0, np.cos(y)]])
+    rz = np.array([[np.cos(z), -np.sin(z), 0], [np.sin(z), np.cos(z), 0], [0, 0, 1]])
+    return q[:3].copy(), rz @ ry @ rx, np.eye(6)
+
+
+def test_ik_step_reaches_pose_and_rejects_jumps():
+    q = ik_step(cartesian_fk, np.zeros(6), [0.001, -0.002, 0.003], np.eye(3))
+    assert np.allclose(q[:3], [0.001, -0.002, 0.003], atol=1e-5)
+    assert ik_step(cartesian_fk, np.zeros(6), [0.5, 0, 0], np.eye(3)) is None
+    assert np.allclose(rotation_error(np.eye(3), np.eye(3)), 0)
+
+
+@pytest.fixture(scope="module")
+def ur3_fk():
+    pytest.importorskip("pinocchio")
+    if not shutil.which("xacro"):
+        pytest.skip("xacro not on PATH (source the workspace)")
+    r = subprocess.run(["xacro", str(REPO / "moveit_config" / "config" / "ur.urdf.xacro"), "gripper:=peg",
+                        "table_height:=1.015"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        pytest.skip("xacro failed: " + r.stderr[-200:])
+    return pinocchio_fk(r.stdout, press_ab.JOINTS)
+
+
+def test_ur3_seed_pose_is_tool_down_over_the_fixture(ur3_fk):
+    p, r, _ = ur3_fk(np.array(press_ab.SEED_Q))
+    assert np.linalg.norm(p[:2] - [0.28, 0.14]) < 0.01 and p[2] > 1.135
+    assert np.linalg.norm(rotation_error(press_ab.TOOL_DOWN, r)) < 0.01
+
+
+def test_ur3_full_stroke_is_smooth(ur3_fk):
+    q = press_ab.hover_pose(ur3_fk, CFG)
+    p, r, _ = ur3_fk(q)
+    assert np.allclose(p, [*press_ab.PRESS_XY, CFG.surface_z + CFG.hover], atol=1e-3)
+    for z in np.arange(p[2], CFG.surface_z - CFG.max_depth, -CFG.speed * 0.02):   # the largest step a tick allows
+        new = ik_step(ur3_fk, q, [p[0], p[1], z], press_ab.TOOL_DOWN)
+        assert new is not None, z
+        q = new
+        assert abs(ur3_fk(q)[0][2] - z) < 2e-4
