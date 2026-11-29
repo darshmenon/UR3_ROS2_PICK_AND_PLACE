@@ -36,8 +36,8 @@ are not in the default list (pass them with --grippers). The Hand-E only opens
 Results CSV columns:
     gripper, object, trial, executed, success, error_xy_m, error_z_m,
     perception_error_xy_m, cycle_time_s, notes
-Success = task list completed AND final object error_xy < --tol (default 2 cm)
-AND the object actually moved.
+Success = the object moved, ends with error_xy < --tol (default 2 cm) AND rests within 1 cm of
+its start height (object_success.judge). Whether the task list completed is the separate `executed` column.
 """
 
 import argparse
@@ -54,6 +54,9 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from object_success import judge  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_GRIPPERS = ["robotiq_2f_85", "robotiq_2f_140", "onrobot_rg2", "onrobot_rg6"]
@@ -422,9 +425,13 @@ def run_trials(gripper, obj_name, top_z, trials, tol, node, ex, det=None, grasp_
             moved = math.hypot(after[0] - before[0], after[1] - before[1]) > 0.05
             # Judge by where the object ended up. The final retreat/home move often fails with
             # CONTROL_FAILED after a good place, which must not turn a good place into a failure.
-            success = moved and ex_xy < tol
+            # It must also rest at table height: not toppled, stacked or still in the gripper.
+            verdict = judge(before, after, (tx, ty), tol, require_lift=False)
+            success = verdict["success"]
             if not moved:
                 notes = (notes + "; " if notes else "") + "object not moved"
+            elif verdict["reason"] == "object not resting at table height":
+                notes = (notes + "; " if notes else "") + verdict["reason"]
         rows.append(dict(gripper=gripper, object=obj_name, trial=t, executed=executed,
                          success=success, error_xy_m=ex_xy, error_z_m=ex_z, perception_error_xy_m=perc_err,
                          cycle_time_s=cycle, lifted_m=lifted, err_dx_m=err_dx, err_dy_m=err_dy,
@@ -450,7 +457,7 @@ def _picked(row):
 
 def summarise(rows, grippers, objects):
     """pick = object left its start spot; place = ended within tolerance (of those picked);
-    pick&place = both, i.e. the overall success rate."""
+    pick&place = both, i.e. the overall success rate. Rows keep the success value they were saved with."""
     print(f"\n{'gripper':<16}{'object':<14}{'n':>3}{'pick':>7}{'place':>7}{'pick&place':>12}"
           f"{'xy mean mm':>12}{'xy std mm':>11}{'percep mm':>11}{'cycle s':>9}")
     for g in grippers:

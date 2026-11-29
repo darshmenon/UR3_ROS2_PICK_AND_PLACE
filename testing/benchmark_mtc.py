@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark_grippers as bench  # noqa: E402
+from object_success import judge  # noqa: E402
 from trial_trace import TrialTrace  # noqa: E402
 
 # moveit_config/config/initial_positions.yaml: pan, lift, elbow, wrist_1, wrist_2, wrist_3
@@ -346,36 +347,32 @@ def run_cell(args, g, name):
             cycle = time.time() - t0
             time.sleep(args.score_settle)   # let the object settle (a cylinder can tip well after the release)
             after = bench.object_pose()
-            ex_xy = ex_z = err_dx = err_dy = float("nan")
-            success = False
-            if before is None or after is None:
-                notes = (notes + "; " if notes else "") + "no gz pose"
-            else:
+            ex_xy = ex_z = err_dx = err_dy = tx = ty = float("nan")
+            if before is not None and after is not None:
                 place_xy = overlay_place_xy(args.mtc_overrides)
                 tx = before[0] + (place_xy[0] - bench.PICK_XY[0])
                 ty = before[1] + (place_xy[1] - bench.PICK_XY[1])
                 err_dx, err_dy = after[0] - tx, after[1] - ty
                 ex_xy = math.hypot(err_dx, err_dy)
                 ex_z = after[2] - before[2]
-                moved = math.hypot(after[0] - before[0], after[1] - before[1]) > 0.05
-                carried = watcher.max_z is not None and watcher.max_z - before[2] > 0.03   # really lifted off the table
-                success = moved and carried and ex_xy < args.tol
+            # success comes from the object's true pose, whatever MTC reported
+            verdict = judge(before, after, (tx, ty), args.tol, max_z=watcher.max_z, reported="SUCCESS" in status["text"])
+            success = verdict["success"]
+            if before is None or after is None:
+                notes = (notes + "; " if notes else "") + "no gz pose"
+            else:
                 # a fail by a few mm vs. a toppled/rolled object: z back at standing height means still upright
                 upright = abs(ex_z) < 0.01
+                moved = math.hypot(after[0] - before[0], after[1] - before[1]) > 0.05
                 notes = (notes + "; " if notes else "") + \
                     f"final xy={ex_xy * 1000:.0f}mm {'upright' if upright else 'TOPPLED'}" \
                     + (" near(<30mm)" if moved and ex_xy < 0.03 else "")
-                if not moved:
-                    notes = (notes + "; " if notes else "") + "object not moved"
-                elif not carried:
-                    notes = (notes + "; " if notes else "") + "object never lifted (pushed or rolled, not carried)"
+                if verdict["reason"]:
+                    notes = (notes + "; " if notes else "") + verdict["reason"]
             lifted = (watcher.max_z - before[2]) if (before is not None and watcher.max_z is not None) \
                 else float("nan")
-            false_success = ("SUCCESS" in status["text"] and before is not None and after is not None
-                             and math.hypot(after[0] - before[0], after[1] - before[1]) <= 0.05
-                             and (math.isnan(lifted) or lifted < 0.01))
-            if false_success:
-                notes = (notes + "; " if notes else "") + "FALSE SUCCESS: MTC reported success, object unmoved"
+            if verdict["false_success"]:
+                notes = (notes + "; " if notes else "") + f"FALSE SUCCESS: MTC reported success, {verdict['reason']}"
             rows.append(dict(pipeline="mtc", gripper=g, object=name, trial=t,
                              executed="SUCCESS" in status["text"], success=success, error_xy_m=ex_xy,
                              error_z_m=ex_z, perception_error_xy_m=float("nan"), cycle_time_s=cycle,
@@ -510,7 +507,7 @@ def main():
     bench.summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects)
     n_fs = sum(1 for r in all_rows if "FALSE SUCCESS" in str(r.get("notes", "")))
     if n_fs:
-        print(f"\nFALSE SUCCESS trials (MTC reported success, object unmoved): {n_fs} of {len(all_rows)}")
+        print(f"\nFALSE SUCCESS trials (MTC reported success, the object pose disagrees): {n_fs} of {len(all_rows)}")
     print(f"\nWrote {out}")
     return 0
 
