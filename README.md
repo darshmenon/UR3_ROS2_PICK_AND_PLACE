@@ -515,6 +515,16 @@ python3 testing/benchmark_grippers.py --grippers onrobot_rg2 --objects cube_5cm 
 python3 testing/benchmark_grippers.py --summarise-csv results.csv                   # print the table again
 ```
 
+### Demo data linter (`testing/demo_lint.py`)
+
+Checks recorded demonstrations before imitation learning (BC, ACT) uses them: non-finite values, short episodes, timestamp gaps or reversals, idle stretches, jerk spikes, episodes where the object never moved, and actions that do not match the next state. Reads the MTC `.npz` demos, the `expert_demos.py` transition files and `.h5` episodes. Thresholds are constants at the top of the file; checks that need a missing field (for example no clock in the transition files) are reported as skipped, not passed. Idle stretches and jerk spikes are advisory: their thresholds are not calibrated, so they are shown but do not change the exit status.
+
+```bash
+python3 testing/demo_lint.py ~/ur3_rl_demos/mtc             # exit 0 no hard flags, 1 hard flag or unreadable file, 2 nothing readable
+python3 testing/demo_lint.py ~/ur3_rl_demos/expert.npz --json report.json
+python3 -m pytest testing/test_demo_lint.py                 # synthetic good and bad episodes
+```
+
 ---
 
 ## VLM Target Selection and Grasp Comparison

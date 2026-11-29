@@ -165,7 +165,22 @@ No separate installation is needed for these. They are built as part of the work
 
 ---
 
-## 9. Build the workspace
+## 9. Python packages (pip)
+
+Install with the same Python that ROS 2 uses (`/usr/bin/python3` on Ubuntu 22.04), from the repository root:
+
+```bash
+cd ~/UR3_ROS2_PICK_AND_PLACE
+/usr/bin/python3 -m pip install -r requirements.txt "numpy<2"   # Humble's cv_bridge is built against NumPy 1.x
+/usr/bin/python3 -m pip install py-trees                         # required for ur_bt_planner
+```
+
+- `opencv-python` can conflict with `ros-humble-cv-bridge`. If it does, remove that line, since cv_bridge already provides OpenCV.
+- `ultralytics`, `open3d`, `torch` and `torchvision` are large downloads, used only by detection, reconstruction and training.
+
+---
+
+## 10. Build the workspace
 
 ```bash
 cd ~/UR3_ROS2_PICK_AND_PLACE
@@ -181,7 +196,7 @@ source install/setup.bash
 
 ---
 
-## 10. Kinematics solver
+## 11. Kinematics solver
 
 This project uses the **KDL kinematics plugin** (`kdl_kinematics_plugin/KDLKinematicsPlugin`) which is bundled with `ros-humble-moveit-kinematics` (installed via `ros-humble-moveit` above). No extra install is needed.
 
@@ -189,7 +204,7 @@ This project uses the **KDL kinematics plugin** (`kdl_kinematics_plugin/KDLKinem
 
 ---
 
-## 11. Run the pick and place demo
+## 12. Run the pick and place demo
 
 ```bash
 source install/setup.bash
@@ -204,7 +219,7 @@ The script launches in this order:
 
 ---
 
-## 12. Run the planning/execution test
+## 13. Run the planning/execution test
 
 To test that MoveIt planning and execution work correctly:
 
