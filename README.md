@@ -129,6 +129,21 @@ Reproduce: `python3 testing/benchmark_mtc.py --grippers robotiq_2f_140 --objects
 
 ---
 
+## Check your arm
+
+If the arm does not move, [armdoc](https://github.com/darshmenon/armdoc) reads the running system and names a likely cause. It changes nothing.
+
+```bash
+source /opt/ros/humble/setup.bash
+python3 -m venv --system-site-packages ~/doctor-venv && source ~/doctor-venv/bin/activate
+pip install armdoc
+armdoc --once 10 --moveit      # drop --moveit if MoveIt is not running
+```
+
+A report with no errors does not prove the pick will succeed.
+
+---
+
 ## Launch Instructions
 
 ### Full MTC Pick-and-Place Demo
