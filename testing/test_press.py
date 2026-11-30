@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "ur_force_control"))
 sys.path.insert(0, str(REPO / "testing"))
 import press_ab  # noqa: E402
-from ur_force_control.press_core import (PressConfig, PressTrial, contact_stiffness, ik_step, metrics,  # noqa: E402
+from ur_force_control.press_core import (PressConfig, PressTrial, contact_stiffness, ik_step, metrics, static_stiffness,  # noqa: E402
                                          pinocchio_fk, rotation_error, summarize)
 
 CFG = PressConfig()
@@ -113,6 +113,16 @@ def test_contact_stiffness_fit_ignores_free_space_and_needs_points():
     k, n = contact_stiffness(d, f)
     assert n >= 15 and np.isclose(k, 2e4)
     assert contact_stiffness(d[:100], f[:100]) == (None, 0)
+
+
+def test_static_stiffness_uses_only_the_settled_window():
+    t = np.linspace(0, 15, 1500)
+    d = np.where(t < 12.0, 0.0005 * t / 12.0, 0.0005)                 # still moving early, settled at 0.5 mm
+    f = 2e4 * d
+    k, n = static_stiffness(t, d, f)
+    assert n >= 15 and np.isclose(k, 2e4)
+    assert static_stiffness(t, np.zeros_like(t), f) == (None, 300)     # no penetration: no estimate
+    assert static_stiffness(t[:10], d[:10], f[:10])[0] is None
 
 
 def test_compliant_world_replaces_only_the_pressed_wall():

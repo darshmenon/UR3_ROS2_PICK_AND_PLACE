@@ -36,7 +36,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "ur_force_control"))
-from ur_force_control.press_core import (MODES, PressConfig, PressTrial, contact_stiffness, ik_step, metrics,  # noqa
+from ur_force_control.press_core import (MODES, PressConfig, PressTrial, contact_stiffness, ik_step, metrics, static_stiffness,  # noqa
                                           pinocchio_fk, summarize)
 
 JOINTS = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
@@ -354,12 +354,15 @@ def main():
             write_csv(out / f"force_{i:02d}_{mode}.csv", ["t", "force_n"], zip(times, forces))
             m = metrics(times, forces, cfg, aborted=abort)
             if args.diagnostic:
-                k, n = contact_stiffness([cfg.surface_z - c[3] for c in commands], [c[2] for c in commands])
+                depths = [cfg.surface_z - c[3] for c in commands]
+                ramp, ramp_n = contact_stiffness(depths, [c[2] for c in commands])
+                k, n = static_stiffness([c[0] for c in commands], depths, [c[2] for c in commands])
                 error = None if k is None else k / args.pad_stiffness - 1.0
                 setup.update(measured_stiffness_n_per_m=k, fit_points=n, relative_error=error,
+                             ramp_fit_stiffness_n_per_m=ramp, ramp_fit_points=ramp_n,
                              stiffness_ok=error is not None and abs(error) <= STIFFNESS_TOL)
-                print(f"diagnostic: stiffness {k} N/m from {n} points, intended {args.pad_stiffness}, "
-                      f"ok={setup['stiffness_ok']}", flush=True)
+                print(f"diagnostic: static stiffness {k} N/m from {n} points (ramp fit {ramp} N/m, info only), "
+                      f"intended {args.pad_stiffness}, ok={setup['stiffness_ok']}", flush=True)
             rows.append(dict(trial=i, mode=mode, depth_limit=limited, load=os.getloadavg()[0],
                              ticks=len(commands), **m))      # 1500 at most; about 1350 against a fake plant
             write_csv(out / "trials.csv", list(rows[0]), [list(r.values()) for r in rows])

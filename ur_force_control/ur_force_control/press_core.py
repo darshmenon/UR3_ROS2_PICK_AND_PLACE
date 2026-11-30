@@ -114,6 +114,21 @@ def contact_stiffness(depths, forces, lo=5.0, hi=35.0, min_points=15):
     return float(np.polyfit(d[use], f[use], 1)[0]), n
 
 
+def static_stiffness(times, depths, forces, window=3.0):
+    """Force over penetration [N/m] averaged over the last `window` seconds, where nothing moves: (N/m, points).
+
+    The ramp fit above also sees the tool stopping and the plate settling, which bends the slope; this ratio does not.
+    Depth is measured from the unloaded top face, so a contact-zero error of 0.1 mm on 2 mm is 5 %.
+    """
+    t = np.asarray(times, dtype=float)
+    d = np.asarray(depths, dtype=float)
+    f = np.asarray(forces, dtype=float)
+    use = (t >= t[-1] - window) & np.isfinite(d) & np.isfinite(f)
+    if use.sum() < 15 or d[use].mean() <= 1e-4:
+        return None, int(use.sum())
+    return float(f[use].mean() / d[use].mean()), int(use.sum())
+
+
 def summarize(rows):
     """Per mode: counts and medians. Admittance meets the goal with at least 9 passes in 10 completed trials."""
     out = {}
