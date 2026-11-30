@@ -1,7 +1,7 @@
 """Two cylinders picked one after the other with MTC, scored from true poses (simulation only).
 
 NOT YET RUN IN GAZEBO. The sequencing below is tested offline with a fake backend (test_two_pick_run.py); the
-Gazebo/ROS backend is written but unvalidated. Run it only through /home/asimov/overnight/gate_run.sh.
+Gazebo/ROS backend is written but unvalidated. Run it only through a gate that allows one simulation at a time and checks memory and disk first.
 
 Pass rule (fixed before any run, in two_pick.py and overnight/ur3_two_pick_plan.md): after the second pick both
 cylinders are within 20 mm of their own spots and within 1 cm of start height; the second pick must not disturb the

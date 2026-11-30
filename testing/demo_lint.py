@@ -86,7 +86,12 @@ def _split(arr_done, n):
 
 def _npz(path):
     """Open without pickle: a corrupt or hostile file must not run code. These files hold only numeric/string arrays."""
-    return np.load(path, allow_pickle=False)
+    try:
+        return np.load(path, allow_pickle=False)
+    except ValueError as e:
+        if "pickle" in str(e):                   # numpy's wording for "this is not an .npz file"
+            raise ValueError("not a numpy .npz recording (or it needs pickle, which is not allowed)") from e
+        raise
 
 
 def load_mtc_npz(path):

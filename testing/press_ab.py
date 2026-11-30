@@ -275,6 +275,27 @@ def on_sigterm(signum, frame):
     raise SystemExit(143)
 
 
+def check_args(args, cfg):
+    """A message for the first unusable setting, or None. Run before anything is launched."""
+    for name in ("f_target", "mass", "damping", "command_time", "pad_stiffness", "latency_ms", "force_noise_n",
+                 "joint_noise_rad"):
+        v = getattr(args, name)
+        if not math.isfinite(v):
+            return f"--{name.replace('_', '-')} must be a finite number, got {v}"
+    if args.trials < 1:
+        return "--trials must be at least 1"
+    for name in ("pad_stiffness", "latency_ms", "force_noise_n", "joint_noise_rad"):
+        if getattr(args, name) < 0:
+            return f"--{name.replace('_', '-')} must not be negative"
+    if args.command_time <= 0:
+        return "--command-time must be positive"
+    try:
+        cfg.check()
+    except ValueError as e:
+        return str(e)
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--trials", type=int, default=10, help="trials per mode")
@@ -296,7 +317,9 @@ def main():
                     help="one position trial; exit 0 only if the measured contact stiffness matches --pad-stiffness")
     args = ap.parse_args()
     cfg = PressConfig(f_target=args.f_target, mass=args.mass, damping=args.damping)
-    cfg.check()
+    bad = check_args(args, cfg)
+    if bad:
+        ap.error(bad)
     if args.diagnostic:
         if args.pad_stiffness <= 0:
             ap.error("--diagnostic needs --pad-stiffness")

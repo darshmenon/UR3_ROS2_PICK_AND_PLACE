@@ -222,3 +222,16 @@ def test_ur3_ik_stays_finite_near_a_singularity(ur3_fk):
     err = np.concatenate([[0.0, 0.0, 0.001], np.zeros(3)])
     step = jac.T @ np.linalg.solve(jac @ jac.T + 0.01 ** 2 * np.eye(6), err)
     assert np.all(np.isfinite(step))
+
+
+@pytest.mark.parametrize("flag,value", [("f_target", 0.0), ("mass", 0.0), ("damping", float("nan")), ("trials", 0),
+                                        ("latency_ms", -5.0), ("force_noise_n", -1.0), ("pad_stiffness", -5.0),
+                                        ("pad_stiffness", float("nan")), ("command_time", 0.0)])
+def test_check_args_rejects_unusable_settings_before_launching(flag, value):
+    import argparse
+    args = argparse.Namespace(trials=10, f_target=5.0, mass=25.0, damping=1000.0, command_time=0.02, pad_stiffness=0.0,
+                              latency_ms=0.0, force_noise_n=0.0, joint_noise_rad=0.0)
+    assert press_ab.check_args(args, CFG) is None
+    setattr(args, flag, value)
+    cfg = PressConfig(f_target=args.f_target, mass=args.mass, damping=args.damping)
+    assert press_ab.check_args(args, cfg), (flag, value)

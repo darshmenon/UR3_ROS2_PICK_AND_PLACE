@@ -28,8 +28,6 @@ def score_step(moved, other, before, after, target_xy, max_z, reported=False, re
     `ref` (name -> pose) is the baseline for the moved object's start and rest height; default `before`, but
     score_run passes the run's true starts so a bump during pick 1 cannot move the baseline."""
     base = (ref or before)[moved]
-    poses = [base, after[moved], before[other], after[other]]
-    bad = [p for p in poses if not _ok(p)]
     pa, pb = (base if _ok(base) else None), (after[moved] if _ok(after[moved]) else None)
     j = judge(pa, pb, target_xy, PLACE_TOL, max_z=max_z, reported=reported)
     disturbed = _ok(before[other]) and _ok(after[other]) and _xy(before[other], after[other]) > DISTURB_TOL

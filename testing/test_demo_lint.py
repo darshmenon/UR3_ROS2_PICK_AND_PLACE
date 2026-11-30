@@ -134,3 +134,10 @@ def test_advisory_flags_do_not_fail_exit_status(tmp_path):
     np.savez(tmp_path / "m.npz", t=g.t, joints=names, q=np.hstack([g.state, np.zeros((400, 1))]), obj=g.obj)
     assert "IDLE" in codes(g)
     assert dl.main([str(tmp_path), "--quiet"]) == 0
+
+
+def test_text_file_gets_a_clear_unreadable_message(tmp_path):
+    f = tmp_path / "notes.npz"
+    f.write_text("t,joints\n")
+    _, unreadable = dl.run([str(f)])
+    assert unreadable and "not a numpy" in unreadable[0][1] and "pickled data" not in unreadable[0][1]

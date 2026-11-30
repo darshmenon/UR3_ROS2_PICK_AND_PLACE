@@ -36,10 +36,10 @@ class PressConfig:
         return self.f_target / self.damping
 
     def check(self):
+        if not min(self.mass, self.damping, self.f_target, self.hover) > 0:       # also false for NaN
+            raise ValueError("mass, damping, f_target and hover must be positive")
         if self.damping * MAX_DT / self.mass >= 1.0:
             raise ValueError("unstable: damping * max_dt / mass must be below 1 for the explicit velocity update")
-        if min(self.mass, self.damping, self.f_target, self.speed, self.hover) <= 0:
-            raise ValueError("mass, damping, f_target and hover must be positive")
         if self.hover / self.speed + self.window >= self.duration:
             raise ValueError("duration too short to reach the face and fill the steady window")
 
