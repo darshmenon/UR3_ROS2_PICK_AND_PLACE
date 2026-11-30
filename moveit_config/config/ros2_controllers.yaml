@@ -41,6 +41,14 @@ arm_controller:
     constraints:
       stopped_velocity_tolerance: 0.1
       goal_time: 5.0
+      # Without these the controller reports success however far the arm is from the path (a stalled move passed).
+      # Normal moves peak near 0.63 rad of tracking error, the observed stalls above 4 rad.
+      shoulder_pan_joint: {trajectory: 1.0, goal: 0.1}
+      shoulder_lift_joint: {trajectory: 1.0, goal: 0.1}
+      elbow_joint: {trajectory: 1.0, goal: 0.1}
+      wrist_1_joint: {trajectory: 1.0, goal: 0.1}
+      wrist_2_joint: {trajectory: 1.0, goal: 0.1}
+      wrist_3_joint: {trajectory: 1.0, goal: 0.1}
 gripper_controller:
   ros__parameters:
     joint: finger_joint
