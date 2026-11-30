@@ -10,6 +10,7 @@ UR3 + Robotiq 2-Finger Gripper on **ROS 2 Humble** + **Gazebo Harmonic**: URDF/r
 <summary><strong>Table of Contents</strong></summary>
 
 - [Installation](#installation)
+- [Standalone tools](#standalone-tools)
 - [MoveIt Task Constructor Setup](#moveit-task-constructor-setup)
 - [Launch Instructions](#launch-instructions)
 - [Supported Grippers](#supported-grippers)
@@ -69,6 +70,26 @@ GZ_VERSION=harmonic colcon build --symlink-install --cmake-args -DCMAKE_POLICY_V
 source install/setup.bash
 ```
 
+### Standalone tools
+
+Small tools that work on any ROS 2 arm, not only this one. They are separate repositories and change nothing on the robot unless noted.
+
+| Tool | Answers |
+|---|---|
+| [armdoc](https://github.com/darshmenon/armdoc) | Why isn't my arm moving? |
+| [armchaos](https://github.com/darshmenon/armchaos) | Does my arm software notice bad joint data? (simulation and test setups only: it corrupts a copy of the topic and can switch a controller off) |
+| [forcetrace](https://github.com/darshmenon/forcetrace) | Did the press or insertion work, or jam, and how hard did it push? |
+| [trajlens](https://github.com/darshmenon/trajlens) | Is this arm motion smooth and within limits? |
+
+```bash
+source /opt/ros/humble/setup.bash
+python3 -m venv --system-site-packages ~/doctor-venv && source ~/doctor-venv/bin/activate
+pip install armdoc
+armdoc --once 10 --moveit      # drop --moveit if MoveIt is not running
+```
+
+A report with no errors does not prove the pick will succeed. See each repository for its install and usage.
+
 ---
 
 ## MoveIt Task Constructor Setup
@@ -126,21 +147,6 @@ To run several setups side by side, or on a machine with other ROS 2 systems, se
 <sub>MTC plans the whole pick and place before moving; the long planning pause is cut from these GIFs.</sub>
 
 Reproduce: `python3 testing/benchmark_mtc.py --grippers robotiq_2f_140 --objects cylinder_5cm --trials 10 --attempts 2 --record-dir <dir>`
-
----
-
-## Check your arm
-
-If the arm does not move, [armdoc](https://github.com/darshmenon/armdoc) reads the running system and names a likely cause. It changes nothing.
-
-```bash
-source /opt/ros/humble/setup.bash
-python3 -m venv --system-site-packages ~/doctor-venv && source ~/doctor-venv/bin/activate
-pip install armdoc
-armdoc --once 10 --moveit      # drop --moveit if MoveIt is not running
-```
-
-A report with no errors does not prove the pick will succeed.
 
 ---
 
