@@ -184,3 +184,41 @@ def test_ur3_full_stroke_is_smooth(ur3_fk):
         assert new is not None, z
         q = new
         assert abs(ur3_fk(q)[0][2] - z) < 2e-4
+
+
+def _fd_jacobian(fk, q, h=1e-6):
+    """Central-difference Jacobian of the tool pose: position rows by difference, rotation rows from R(q+h) R(q-h)^T."""
+    cols = []
+    for i in range(len(q)):
+        up, dn = np.array(q, dtype=float), np.array(q, dtype=float)
+        up[i] += h
+        dn[i] -= h
+        (pu, ru, _), (pd, rd, _) = fk(up), fk(dn)
+        d = ru @ rd.T                                     # world-frame rotation over 2h
+        w = 0.5 * np.array([d[2, 1] - d[1, 2], d[0, 2] - d[2, 0], d[1, 0] - d[0, 1]])
+        cols.append(np.concatenate([(pu - pd) / (2 * h), w / (2 * h)]))
+    return np.array(cols).T
+
+
+def test_ur3_jacobian_matches_finite_differences(ur3_fk):
+    rng = np.random.default_rng(0)
+    for _ in range(8):
+        q = np.array(press_ab.SEED_Q) + rng.uniform(-0.6, 0.6, 6)
+        analytic = ur3_fk(q)[2]
+        assert analytic.shape == (6, 6)
+        assert np.allclose(analytic, _fd_jacobian(ur3_fk, q), atol=1e-5), np.abs(analytic - _fd_jacobian(ur3_fk, q)).max()
+
+
+def test_ur3_ik_stays_finite_near_a_singularity(ur3_fk):
+    q = np.array(press_ab.SEED_Q, dtype=float)
+    q[4] = 1e-3                                          # wrist_2 near zero: wrist singularity
+    q[2] = 1e-3                                          # elbow near straight: arm singularity
+    jac = ur3_fk(q)[2]
+    assert np.linalg.svd(jac, compute_uv=False).min() < 0.05    # really near-singular
+    p, r, _ = ur3_fk(q)
+    out = ik_step(ur3_fk, q, p + [0.0, 0.0, 0.001], r)
+    assert out is None or (np.all(np.isfinite(out)) and np.max(np.abs(out - q)) <= 0.02)
+    # the damped step itself must be finite whatever the verdict
+    err = np.concatenate([[0.0, 0.0, 0.001], np.zeros(3)])
+    step = jac.T @ np.linalg.solve(jac @ jac.T + 0.01 ** 2 * np.eye(6), err)
+    assert np.all(np.isfinite(step))
