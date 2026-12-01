@@ -509,6 +509,9 @@ def main():
     if n_fs:
         print(f"\nFALSE SUCCESS trials (MTC reported success, the object pose disagrees): {n_fs} of {len(all_rows)}")
     print(f"\nWrote {out}")
+    if not bench.trials_ran(all_rows):
+        print("NO TRIALS RAN: MTC or the sim never came up for any cell (see the notes column); exiting 1")
+        return 1
     return 0
 
 

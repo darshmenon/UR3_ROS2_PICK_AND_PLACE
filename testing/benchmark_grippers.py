@@ -502,6 +502,23 @@ def load_rows_from(rows):
     return rows
 
 
+NOT_A_TRIAL = ("skipped", "sim not ready", "mtc not ready")
+
+
+def trials_ran(rows):
+    """How many rows actually tested the policy: a trial number above 0 that is not a harness skip or a sim or MTC
+    that never came up. A run with 0 must not exit 0, or a queue job logs success for a run that did nothing."""
+    n = 0
+    for r in rows:
+        try:
+            t = int(r.get("trial") or 0)
+        except (TypeError, ValueError):
+            t = 0
+        if t > 0 and not str(r.get("notes") or "").startswith(NOT_A_TRIAL):
+            n += 1
+    return n
+
+
 def orchestrate(args):
     """Run every (gripper, object) cell in its own fresh process.
 
@@ -562,6 +579,10 @@ def orchestrate(args):
         w.writerows(all_rows)
     summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects)
     print(f"\nWrote {out}")
+    if not trials_ran(all_rows):
+        print("NO TRIALS RAN: every cell failed before its first trial (see the notes column); exiting 1")
+        return 1
+    return 0
 
 
 def main():
