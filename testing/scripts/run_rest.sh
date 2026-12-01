@@ -2,7 +2,8 @@
 # Waits for run_after_queue.sh, then finishes the padding and VLM/YCB cells
 # the earlier queue never completed. One sim at a time. Does not commit.
 set -u
-cd /home/asimov/UR3_ROS2_PICK_AND_PLACE
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
 mkdir -p testing/_out
 exec >> testing/_out/rest_queue.log 2>&1
 echo "===== rest queue waiting $(date -Is) ====="
@@ -36,7 +37,7 @@ run_mtc() {
 for g in robotiq_2f_140 onrobot_rg2 robotiq_hande dh_ag95; do
   run_mtc "pad6_${g}" --grippers "$g" --objects clutter_cyl \
     --record-dir "testing/_out/frames_pad6_${g}" --output "testing/_out/mtc_pad6_${g}.csv" \
-    --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_pad6.yaml
+    --mtc-overrides $REPO_ROOT/testing/_out/overlay_pad6.yaml
 done
 
 echo "=== VLM and YCB $(date -Is) ==="

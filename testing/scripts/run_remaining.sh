@@ -3,7 +3,8 @@
 # one at a time. Does not edit configs, rebuild, or commit. Parameter changes
 # for a run are a throwaway YAML under testing/_out, passed as an overlay.
 set -u
-cd /home/asimov/UR3_ROS2_PICK_AND_PLACE
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
 mkdir -p testing/_out
 exec >> testing/_out/sim_queue.log 2>&1
 echo "===== sim queue $(date -Is) ====="
@@ -62,16 +63,16 @@ run_mtc() {
 
 run_mtc margin0 --grippers robotiq_2f_85 --objects clutter_cyl \
   --record-dir testing/_out/frames_margin0 --output testing/_out/mtc_margin0.csv \
-  --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_margin0.yaml
+  --mtc-overrides $REPO_ROOT/testing/_out/overlay_margin0.yaml
 
 run_mtc margin1 --grippers robotiq_2f_85 --objects clutter_cyl \
   --record-dir testing/_out/frames_margin1 --output testing/_out/mtc_margin1.csv \
-  --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_margin1cm.yaml
+  --mtc-overrides $REPO_ROOT/testing/_out/overlay_margin1cm.yaml
 
 for g in robotiq_2f_140 onrobot_rg2 robotiq_hande dh_ag95; do
   run_mtc "pad6_${g}" --grippers "$g" --objects clutter_cyl \
     --record-dir "testing/_out/frames_pad6_${g}" --output "testing/_out/mtc_pad6_${g}.csv" \
-    --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_pad6.yaml
+    --mtc-overrides $REPO_ROOT/testing/_out/overlay_pad6.yaml
 done
 
 echo "=== VLM and YCB $(date -Is) ==="

@@ -3,7 +3,8 @@
 # The installed mtc_node is a symlink into the build tree, so a build
 # during a trial replaces the binary that trial is running.
 set -u
-cd /home/asimov/UR3_ROS2_PICK_AND_PLACE
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
 mkdir -p testing/_out
 exec >> testing/_out/rebuild_when_idle.log 2>&1
 echo "===== rebuild waiting $(date -Is) ====="

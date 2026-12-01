@@ -3,7 +3,8 @@
 # Rebuilds the MTC package (the live binary must not be replaced while that queue runs),
 # then runs the trials that need the new parameters. Does not commit.
 set -u
-cd /home/asimov/UR3_ROS2_PICK_AND_PLACE
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
 mkdir -p testing/_out
 exec >> testing/_out/after_queue.log 2>&1
 echo "===== after queue waiting $(date -Is) ====="
@@ -61,18 +62,18 @@ run_mtc() {
 
 run_mtc retreat --grippers robotiq_2f_85 --objects cylinder_5cm \
   --record-dir testing/_out/frames_retreat --output testing/_out/mtc_retreat.csv \
-  --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_retreat.yaml
+  --mtc-overrides $REPO_ROOT/testing/_out/overlay_retreat.yaml
 
 run_mtc split --grippers robotiq_2f_85 --objects cylinder_5cm \
   --record-dir testing/_out/frames_split --output testing/_out/mtc_split.csv \
-  --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_split.yaml
+  --mtc-overrides $REPO_ROOT/testing/_out/overlay_split.yaml
 
 echo "=== pilz_lin probe $(date -Is) ==="
 python3 testing/benchmark_mtc.py --attempts 1 --domain 91 --trials 2 \
   --record-period 0.25 --record-tail 14 \
   --grippers robotiq_2f_85 --objects cylinder_5cm \
   --record-dir testing/_out/frames_pilz --output testing/_out/mtc_pilz.csv \
-  --mtc-overrides /home/asimov/UR3_ROS2_PICK_AND_PLACE/testing/_out/overlay_pilz.yaml || true
+  --mtc-overrides $REPO_ROOT/testing/_out/overlay_pilz.yaml || true
 
 run_mtc rg6 --grippers onrobot_rg6 --objects cylinder_5cm \
   --record-dir testing/_out/frames_rg6 --output testing/_out/mtc_rg6_cyl.csv
