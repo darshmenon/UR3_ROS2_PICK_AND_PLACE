@@ -48,3 +48,6 @@ Both sheets show the red cylinder at the same place in every frame from 0 s to 7
 
 ### Take-away, limited to what the frames support
 In 8 of 8 toppled trials the object is grasped and carried correctly and falls over after release, so the failure is in the place and release step, not the grasp. This is observation of 8 sheets, not a measured cause.
+
+### Older benchmark files that fail the audit
+`python3 testing/audit_results.py testing/benchmark_*.csv` re-checks each stored success against the object's end height, the lift and whether the pick ran. `benchmark_grippers_final3.csv` and `benchmark_grippers_140.csv` contain 19 stored successes that fail it (12 never lifted, 4 without execution, the rest ended off the table height). Both are superseded by `benchmark_grippers_final4.csv`; do not quote their success counts. The three 50-pick files and `final`, `final4` and `full` have no contradicted successes. Simulation only.
