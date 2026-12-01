@@ -1,5 +1,4 @@
 """Offline tests for ur_force_control.admittance (no ROS, no sim)."""
-import math
 import sys
 from pathlib import Path
 
@@ -67,3 +66,23 @@ def test_hole_found():
     assert hole_found(0.5, 0.005)
     assert not hole_found(8.0, 0.005)
     assert not hole_found(0.5, 0.001)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("kwargs,force,dt", [
+    ({}, [0, 0, 1.0], 0.05),                                 # 60 * 0.05 / 2 = 1.5: unstable
+    ({}, [0, 0, float("nan")], 0.01),
+    ({}, [0, 0, 1.0], float("nan")),
+    ({}, [0, 0, 1.0], -0.01),
+])
+def test_step_refuses_unstable_or_nonfinite_input(kwargs, force, dt):
+    with pytest.raises(ValueError):
+        Admittance(**kwargs).step(force, [0, 0, 0], dt)
+
+
+def test_zero_dt_changes_nothing():
+    a = Admittance()
+    a.reset([0.1, 0.2, 0.3])
+    assert np.allclose(a.step([0, 0, 5.0], [0, 0, 0], 0.0), [0.1, 0.2, 0.3]) and not a.vel.any()

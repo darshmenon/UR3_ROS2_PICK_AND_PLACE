@@ -1,7 +1,8 @@
 """Cartesian admittance law and a spiral search path, for compliant insertion (peg in hole).
 
-Pure numpy, no ROS. Not validated on the sim yet: only the numerical behaviour is unit-tested
-(testing/test_admittance.py).
+Pure numpy, no ROS. Unit-tested (testing/test_admittance.py); the law was run in Gazebo by the press test
+(testing/press_ab.py) against a sprung plate, where it held 5 N at 20 kN/m with ideal timing but swung at 2 Hz under
+15 ms of latency at the default gains. The step is explicit, so it needs damping * dt / mass below 1.
 
 Admittance: the tool behaves like a mass-spring-damper driven by the measured wrench,
 
@@ -33,6 +34,14 @@ class Admittance:
     def step(self, force, x_ref, dt: float) -> np.ndarray:
         """One semi-implicit Euler step; returns the new compliant position."""
         force = np.asarray(force, dtype=float)
+        if not (math.isfinite(dt) and dt >= 0.0):
+            raise ValueError(f"dt must be a finite number of seconds, not negative, got {dt}")
+        if dt == 0.0:                                  # two ticks on the same timestamp: no time passed
+            return self.pos.copy()
+        if not np.all(np.isfinite(force)):
+            raise ValueError("force must be finite")
+        if np.any(self.damping * dt / self.mass >= 1.0):
+            raise ValueError("unstable: damping * dt / mass must be below 1 for the explicit velocity update")
         acc = (force - self.damping * self.vel - self.stiffness * (self.pos - np.asarray(x_ref, dtype=float))) / self.mass
         self.vel = self.vel + acc * dt
         speed = float(np.linalg.norm(self.vel))
