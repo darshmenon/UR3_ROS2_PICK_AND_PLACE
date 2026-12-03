@@ -73,6 +73,16 @@ install(TARGETS external_wrench_estimator joint_impedance_controller cartesian_i
   DESTINATION lib/${PROJECT_NAME}
 )
 
+include_directories(include)
+add_executable(admittance_cli src/admittance_cli.cpp)
+add_executable(admittance_bench src/admittance_bench.cpp)
+target_compile_features(admittance_cli PUBLIC cxx_std_17)
+add_executable(press_trial_cli src/press_trial_cli.cpp)
+target_compile_features(admittance_bench PUBLIC cxx_std_17)
+target_compile_features(press_trial_cli PUBLIC cxx_std_17)
+install(TARGETS admittance_cli admittance_bench press_trial_cli DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY include/ DESTINATION include)
+
 install(DIRECTORY launch
   DESTINATION share/${PROJECT_NAME}
 )
