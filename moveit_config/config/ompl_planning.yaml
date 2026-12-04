@@ -157,12 +157,9 @@ arm:
   # Transit stages override this via PipelinePlanner::setPlannerId to APS /
   # LBKPIECE; leave RRTConnect as the generic default for other requests.
   default_planner_config: RRTConnectkConfigDefault
-  # Plan coarse / validate-with-margin: search at the default 1% joint-space
-  # segment (fast, non-wiggly). Grazes that used to slip between checked
-  # states are rejected by planning-time link/object padding applied in
-  # mtc_node (not by tightening this fraction — 0.0005 produced ~270s paths).
-  # simplify_solutions shortens accepted paths before ValidateSolution runs.
-  longest_valid_segment_fraction: 0.01
+  # Fine enough that the thin camera pole is not skipped between checked states.
+  # Much finer values (0.0005) led to ~270s paths in MTC runs.
+  longest_valid_segment_fraction: 0.002
   simplify_solutions: 1
   planner_configs:
     - APSConfigDefault
