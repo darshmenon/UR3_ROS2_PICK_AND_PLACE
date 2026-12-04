@@ -1,0 +1,6 @@
+<library path="dual_arm_object_controller">
+  <class name="ur_dual_coordination/DualArmObjectController" type="ur_dual::DualArmObjectController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Object-space controller for two arms holding one object (task-priority differential IK).</description>
+  </class>
+</library>

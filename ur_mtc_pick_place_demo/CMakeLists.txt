@@ -148,11 +148,16 @@ add_executable(mtc_node src/mtc_node.cpp)
 ament_target_dependencies(mtc_node ${dependencies})
 target_link_libraries(mtc_node get_planning_scene_client)
 
+## dual_handover_node: arm-to-arm handover as one MTC task (dual-arm MoveIt config)
+add_executable(dual_handover_node src/dual_handover_node.cpp)
+ament_target_dependencies(dual_handover_node ${dependencies})
+
 # Installation
 set(EXECUTABLES
   get_planning_scene_client_node
   get_planning_scene_server
   mtc_node
+  dual_handover_node
 )
 
 set(LIBRARIES

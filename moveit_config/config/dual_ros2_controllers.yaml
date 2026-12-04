@@ -60,15 +60,23 @@ right_arm_controller:
 left_gripper_controller:
   ros__parameters:
     joint: left_finger_joint
-    allow_stalling: true
+    # Same settings as the single-arm gripper_controller in ros2_controllers.yaml: with stall detection on, a stalled
+    # gripper holds the *measured* finger position, which drops the squeeze force to zero, so the held object creeps,
+    # tilts and the fingers drift open. The close goal is accepted within 0.5 rad (contact stops the finger short)
+    # while the controller keeps driving toward the target, so the squeeze stays on.
+    allow_stalling: false
     stall_timeout: 0.5
     stall_velocity_threshold: 0.001
-    goal_tolerance: 0.02
+    goal_tolerance: 0.5
 
 right_gripper_controller:
   ros__parameters:
     joint: right_finger_joint
-    allow_stalling: true
+    # Same settings as the single-arm gripper_controller in ros2_controllers.yaml: with stall detection on, a stalled
+    # gripper holds the *measured* finger position, which drops the squeeze force to zero, so the held object creeps,
+    # tilts and the fingers drift open. The close goal is accepted within 0.5 rad (contact stops the finger short)
+    # while the controller keeps driving toward the target, so the squeeze stays on.
+    allow_stalling: false
     stall_timeout: 0.5
     stall_velocity_threshold: 0.001
-    goal_tolerance: 0.02
+    goal_tolerance: 0.5

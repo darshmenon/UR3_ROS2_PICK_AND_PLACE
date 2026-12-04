@@ -29,6 +29,10 @@ class ControllerConfig:
     safe_distance: float = 0.12    # arms try to stay at least this far apart (m)
     k_avoid: float = 6.0           # separation speed per metre of intrusion inside safe_distance (1/s)
     limit_margin: float = 0.05     # rad kept from the joint limits
+    max_squeeze: float = 0.01      # m: largest preload (hands pushed toward each other along the grasp line)
+    squeeze_rate: float = 0.005    # m/s: how fast the preload is applied or released
+    max_target_jump: float = 0.3   # m: an object target further than this from the object is pulled back to this
+    max_target_turn: float = 0.8   # rad: same for rotation
 
 
 @dataclass
@@ -38,6 +42,9 @@ class State:
     rel_error: float = 0.0
     min_distance: float = 0.0
     saturated: List[str] = field(default_factory=list)
+    squeeze: float = 0.0            # m: preload being applied now
+    axial_error: float = 0.0        # m: measured hand separation along the grasp line minus commanded (>0 pulling apart, <0 squeezed)
+    target_clamped: bool = False    # the object target was too far away and was pulled back
 
 
 def _pinv(J: np.ndarray, damping: float) -> np.ndarray:
@@ -51,6 +58,21 @@ class DualArmController:
         self.lMr_des: Optional[pin.SE3] = None     # relative pose of the right hand in the left hand's frame
         self.lMo: Optional[pin.SE3] = None         # object frame in the left hand's frame
         self.q_posture = np.zeros(dual.nv)
+        self._receiver: Optional[str] = None
+        self._base_lMr: Optional[pin.SE3] = None
+        self._rMo: Optional[pin.SE3] = None
+        self._base_lMo: Optional[pin.SE3] = None
+        self._carrier: Optional[str] = None
+        self._squeeze_goal = 0.0
+        self._squeeze = 0.0
+
+    def set_squeeze(self, metres: float):
+        """Preload the grasp: command the hands `metres` closer together along the line between them, so the object is
+        pressed between the hands (internal force) instead of only held. Applied gradually (`squeeze_rate`) and clamped to
+        `max_squeeze`; 0 removes it. The pads' compliance turns this small offset into a squeeze force."""
+        if not np.isfinite(metres):
+            raise ValueError("squeeze must be a finite number")
+        self._squeeze_goal = float(min(max(metres, 0.0), self.cfg.max_squeeze))
 
     # -- grasp ---------------------------------------------------------------------------------------
     def set_grasp(self, q: np.ndarray, object_in_left: Optional[pin.SE3] = None):
@@ -64,6 +86,42 @@ class DualArmController:
             object_in_left = pin.SE3(np.eye(3), mid)
         self.lMo = object_in_left
         self.q_posture = q.copy()
+
+    def begin_transfer(self, receiver: str):
+        """Prepare a handover: from now `receiver` carries the object and `set_separation` can move the other hand away.
+        Call after `set_grasp`, while both hands still hold the object."""
+        if receiver not in ("left", "right"):
+            raise ValueError("receiver must be 'left' or 'right'")
+        if self.lMr_des is None:
+            raise ValueError("call set_grasp first")
+        self._receiver, self._base_lMr = receiver, pin.SE3(self.lMr_des)
+        self._carrier = receiver
+        # the object frame in the right hand's frame, so it can stay with the right hand when the left one moves away
+        self._rMo = self.lMr_des.inverse() * self.lMo
+        self._base_lMo = pin.SE3(self.lMo)
+
+    def set_carrier(self, side: str):
+        """Choose which hand the object is rigidly attached to while `set_separation` moves the hands apart: the hand
+        that holds it (the giver before the receiver has grasped, the receiver afterwards). Switch only when the hands
+        are at the grasp separation (extra = 0), where both attachments describe the same object pose."""
+        if getattr(self, "_receiver", None) is None:
+            raise ValueError("call begin_transfer first")
+        if side not in ("left", "right"):
+            raise ValueError("side must be 'left' or 'right'")
+        self._carrier = side
+
+    def set_separation(self, extra: float):
+        """Hold the hands `extra` metres further apart than at the grasp, along the line between them (same relative
+        orientation). The object stays rigidly with the receiver; the other hand moves away."""
+        if getattr(self, "_receiver", None) is None:
+            raise ValueError("call begin_transfer first")
+        t = self._base_lMr.translation
+        unit = t / max(float(np.linalg.norm(t)), 1e-9)
+        self.lMr_des = pin.SE3(self._base_lMr.rotation, t + extra * unit)
+        if self._carrier == "right":
+            self.lMo = self.lMr_des * self._rMo
+        else:
+            self.lMo = self._base_lMo
 
     def object_pose(self, q: np.ndarray) -> pin.SE3:
         self.d.update(q)
@@ -80,7 +138,12 @@ class DualArmController:
         JL, JR = d.jacobian_local(q, fl), d.jacobian_local(q, fr)
 
         # task 1a: relative pose of the hands (twist of the right frame relative to the left one, in the right frame)
-        e_rel = pin.log6(self.lMr_des.inverse() * lMr).vector
+        self._squeeze += float(np.clip(self._squeeze_goal - self._squeeze, -c.squeeze_rate * dt, c.squeeze_rate * dt))
+        t_des = self.lMr_des.translation
+        axis = t_des / max(float(np.linalg.norm(t_des)), 1e-9)
+        lMr_goal = pin.SE3(self.lMr_des.rotation, t_des - self._squeeze * axis)
+        axial_error = float(axis @ (lMr.translation - lMr_goal.translation))
+        e_rel = pin.log6(lMr_goal.inverse() * lMr).vector
         J_rel = JR - lMr.inverse().action @ JL
         rows = [J_rel]
         targets = [-c.k_rel * e_rel]
@@ -100,6 +163,15 @@ class DualArmController:
         # task 2: the object frame follows its target
         oMo = oMl * self.lMo
         e_obj = pin.log6(obj_target.inverse() * oMo).vector
+        obj_err_raw = float(np.linalg.norm(e_obj))
+        clamped = False
+        lin, ang = float(np.linalg.norm(e_obj[:3])), float(np.linalg.norm(e_obj[3:]))
+        if lin > c.max_target_jump:
+            e_obj[:3] *= c.max_target_jump / lin
+            clamped = True
+        if ang > c.max_target_turn:
+            e_obj[3:] *= c.max_target_turn / ang
+            clamped = True
         J_obj = self.lMo.inverse().action @ JL
         v_obj = -c.k_obj * e_obj
         if obj_twist_ff is not None:
@@ -117,8 +189,9 @@ class DualArmController:
         if peak > c.max_joint_speed:
             dq *= c.max_joint_speed / peak
         q_next = np.clip(q + dq * dt, d.lower + 1e-3, d.upper - 1e-3)
-        return State(q=q_next, obj_error=float(np.linalg.norm(e_obj)), rel_error=float(np.linalg.norm(e_rel)),
-                     min_distance=dmin, saturated=saturated)
+        return State(q=q_next, obj_error=obj_err_raw, rel_error=float(np.linalg.norm(e_rel)),
+                     min_distance=dmin, saturated=saturated, squeeze=self._squeeze, axial_error=axial_error,
+                     target_clamped=clamped)
 
     # -- internals -----------------------------------------------------------------------------------
     def _solve(self, J1, v1, J2, v2, post, free):

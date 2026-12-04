@@ -1,0 +1,21 @@
+# Parameters for dual_handover_node (arm-to-arm handover as one MTC task).
+# Launch: ros2 launch ur_mtc_pick_place_demo pick_place_demo.launch.py exe:=dual_handover_node use_dual_arm:=true \
+#   gripper:=onrobot_rg2 mtc_node_params_file:=<this file> auto_run_on_startup:=false
+# then:   ros2 service call /run_handover std_srvs/srv/Trigger {}
+"/**":
+  ros__parameters:
+    giver: "left"
+    receiver: "right"
+    left_gripper_frame: "left_gripper_grasp_frame"      # OnRobot RG2; use the Robotiq base link for Robotiq grippers
+    right_gripper_frame: "right_gripper_grasp_frame"
+    gripper_open_pose: "open"
+    gripper_close_pose: "closed"
+    object_name: "carry_bar"
+    add_object: true
+    object_dimensions: [0.05, 0.32, 0.10]     # box x, y, z (m); the bar's long side lies between the hands (y)
+    object_pose: [0.20, 0.0, 1.10, 0.0, 0.0, 0.0]   # world pose of the held object
+    receiver_grasp_offset: [0.0, -0.12, 0.0, 3.14159265, 0.0, 1.57079633]   # receiver grasp frame in the object frame
+    approach_distance: 0.12
+    retreat_distance: 0.12
+    cartesian_velocity_scaling: 0.1
+    execute: false          # plan only until the plan has been checked in RViz

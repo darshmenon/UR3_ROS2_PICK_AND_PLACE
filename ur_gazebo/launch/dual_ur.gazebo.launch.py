@@ -42,7 +42,7 @@ def generate_launch_description():
     package_name_gazebo = 'ur_gazebo'
     package_name_moveit = 'moveit_config'
 
-    default_world_file = 'colored_blocks.world'
+    default_world_file = 'dual_slab.world'   # colored_blocks.world with the slab (carry_bar) in place of the red box
     gazebo_models_path = 'models'
     gazebo_worlds_path = 'worlds'
 
@@ -87,6 +87,10 @@ def generate_launch_description():
         DeclareLaunchArgument("use_rviz", default_value="true", description="Launch RViz2"),
         DeclareLaunchArgument("use_move_group", default_value="true", description="Launch move_group node"),
         DeclareLaunchArgument(
+            "fingertip_contact", default_value="false",
+            description="Add contact sensors on the OnRobot finger tips and bridge them to /dual/contact/* (ros_gz_interfaces/Contacts).",
+        ),
+        DeclareLaunchArgument(
             "use_dual_cameras", default_value="false",
             description="Spawn a D435 head camera per arm (left_camera_head/right_camera_head).",
         ),
@@ -117,6 +121,8 @@ def generate_launch_description():
         "right_y:=", right_y,
         " ",
         "use_dual_cameras:=", LaunchConfiguration("use_dual_cameras"),
+        " ",
+        "fingertip_contact:=", LaunchConfiguration("fingertip_contact"),
     ])
     robot_description = {'robot_description': ParameterValue(robot_description_content, value_type=str)}
 
@@ -326,7 +332,16 @@ def generate_launch_description():
 
         return [spawner, RegisterEventHandler(OnProcessExit(target_action=spawner, on_exit=_on_exit))]
 
+    _contact_topics = [f"/dual/contact/{side}_f{f}_c{i}" for side in ("left", "right") for f in (1, 2) for i in (0, 1, 2)]
+    contact_bridge_cmd = Node(
+        package="ros_gz_bridge", executable="parameter_bridge",
+        arguments=[t + "@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts" for t in _contact_topics],
+        parameters=[{'use_sim_time': True}], output='screen',
+        condition=IfCondition(LaunchConfiguration("fingertip_contact")),
+    )
+
     ld.add_action(robot_state_publisher_cmd)
+    ld.add_action(contact_bridge_cmd)
     ld.add_action(start_gazebo_cmd)
     ld.add_action(start_gazebo_headless_cmd)
     ld.add_action(start_gazebo_ros_spawner_cmd)
@@ -357,6 +372,8 @@ def generate_launch_description():
         {"id": "pick_table", "type": 1, "dims": [0.50, 0.50, 0.04], "pos": [0.35, 0.0, 1.035]},
         {"id": "red_box", "type": 1, "dims": [0.05, 0.05, 0.05], "pos": [0.35, 0.0, 1.06]},
     ]
+    if default_world_file == 'dual_slab.world':      # the dual world carries the slab instead of the red box
+        _SCENE_OBJECTS[-1] = {"id": "carry_bar", "type": 1, "dims": [0.05, 0.32, 0.10], "pos": [0.20, 0.0, 1.105]}
     _collision_objects_yaml = ", ".join(
         "{{header: {{frame_id: 'world'}}, id: '{id}', "
         "primitives: [{{type: {type}, dimensions: {dims}}}], "

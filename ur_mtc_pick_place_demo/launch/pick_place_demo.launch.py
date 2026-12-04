@@ -62,7 +62,7 @@ def generate_launch_description():
         name="exe",
         default_value="mtc_node",
         description="The MoveIt Task Constructor node responsible for pick and place",
-        choices=["mtc_node"])
+        choices=["mtc_node", "dual_handover_node"])
 
     declare_auto_run_cmd = DeclareLaunchArgument(
         name="auto_run_on_startup",

@@ -130,3 +130,169 @@ def test_object_reaches_targets_with_a_lagging_arm(dual, meeting_q):
             t += dt
         cur = ctl.object_pose(q).translation
         assert np.linalg.norm(cur - goal) < 0.001, f"{move}: {1000 * np.linalg.norm(cur - goal):.1f} mm from the goal"
+
+
+HANDOVER_TARGET = np.array([0.15, 0.0, 1.215])     # the coordinator's default handover_x, 0.0, handover_z (table at 1.135)
+
+
+@pytest.fixture(scope="module")
+def dual_on_table():
+    xml = subprocess.run(["xacro", str(REPO / "moveit_config/config/dual_ur.urdf.xacro"), "gripper:=robotiq_2f_85",
+                          "table_height:=1.135"], capture_output=True, text=True, check=True).stdout
+    return DualArm(xml)
+
+
+def handover_carry(dual, half_gap):
+    q0 = dual.q_from_dict({f"{s}_{j}": v for s in ("left", "right") for j, v in (
+        ("shoulder_lift_joint", -1.2), ("elbow_joint", 1.6), ("wrist_1_joint", -1.9), ("wrist_2_joint", -1.57))})
+    left, right = facing_poses(z=0.25 + 1.135, half_gap=half_gap)
+    q, el, er = reach_poses(dual, q0, left, right)
+    assert el < 1e-3 and er < 1e-3, "the two hands could not both reach the meeting point"
+    ctl = DualArmController(dual, ControllerConfig(max_joint_speed=5.0, damping=0.002))
+    ctl.set_grasp(q)
+    start = ctl.object_pose(q)
+    for i in range(1000):
+        s = min(1.0, (i + 1) / 600)
+        t = 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5
+        q = ctl.step(q, pin.SE3(start.rotation, start.translation + t * (HANDOVER_TARGET - start.translation)), dt=0.01).q
+    dual.update(q)
+    drift = np.linalg.norm((ctl.lMr_des.inverse() * (dual.placement(dual.tool["left"]).inverse()
+                                                    * dual.placement(dual.tool["right"]))).translation)
+    return np.linalg.norm(ctl.object_pose(q).translation - HANDOVER_TARGET), drift
+
+
+@pytest.mark.parametrize("half_gap", [0.06, 0.08, 0.10, 0.12])
+def test_default_handover_target_is_reached_with_rigid_hands(dual_on_table, half_gap):
+    err, drift = handover_carry(dual_on_table, half_gap)
+    assert err < 0.003 and drift < 0.001, f"{1000 * err:.1f} mm from the handover point, hands drifted {1000 * drift:.1f} mm"
+
+
+@pytest.mark.parametrize("half_gap", [0.02, 0.03, 0.04])
+@pytest.mark.xfail(strict=True, reason="model limit: with the two tool0 frames closer than about 0.12 m (the safe_distance "
+                                       "rule counts the hands themselves) the controller pushes the hands apart by 17 to "
+                                       "34 mm. tool0 is the flange, so this is not an object width and two real grippers "
+                                       "cannot sit that close anyway; kept only to document the behaviour")
+def test_narrow_hand_gap_keeps_hands_rigid(dual_on_table, half_gap):
+    err, drift = handover_carry(dual_on_table, half_gap)
+    assert drift < 0.001
+
+
+@pytest.mark.parametrize("receiver", ["left", "right"])
+def test_transfer_moves_the_giver_away_while_the_object_stays_put(dual_on_table, receiver):
+    dual = dual_on_table
+    q0 = dual.q_from_dict({f"{s}_{j}": v for s in ("left", "right") for j, v in (
+        ("shoulder_lift_joint", -1.2), ("elbow_joint", 1.6), ("wrist_1_joint", -1.9), ("wrist_2_joint", -1.57))})
+    left, right = facing_poses(z=0.25 + 1.135, half_gap=0.12)
+    q, el, er = reach_poses(dual, q0, left, right)
+    assert el < 1e-3 and er < 1e-3
+    ctl = DualArmController(dual, ControllerConfig(max_joint_speed=5.0, damping=0.002))
+    ctl.set_grasp(q)
+    ctl.begin_transfer(receiver)
+    base_gap = np.linalg.norm(ctl.lMr_des.translation)
+    start = ctl.object_pose(q)
+    for i in range(600):
+        s = (i + 1) / 600
+        ctl.set_separation(0.10 * (10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5))
+        st = ctl.step(q, start, dt=0.01)
+        q = st.q
+    dual.update(q)
+    gap = np.linalg.norm((dual.placement(dual.tool["left"]).inverse() * dual.placement(dual.tool["right"])).translation)
+    obj_err = np.linalg.norm(ctl.object_pose(q).translation - start.translation)
+    assert abs(gap - (base_gap + 0.10)) < 0.002, f"hands {1000 * (gap - base_gap):.1f} mm further apart, wanted 100"
+    assert obj_err < 0.003, f"object moved {1000 * obj_err:.1f} mm"
+    assert not st.saturated, f"joint limits hit: {st.saturated}"
+
+
+def test_set_separation_needs_begin_transfer(dual_on_table):
+    ctl = DualArmController(dual_on_table)
+    with pytest.raises(ValueError):
+        ctl.set_separation(0.1)
+    with pytest.raises(ValueError):
+        ctl.begin_transfer("right")        # no grasp yet
+
+
+@pytest.mark.parametrize("receiver", ["left", "right"])
+def test_pregrasp_cycle_receiver_goes_out_and_back_object_stays_with_giver(dual_on_table, receiver):
+    """Object attached to the giver: the receiver backs off 10 cm and returns to the grasp pose; the object never moves,
+    then the carrier switches to the receiver and the giver retreats with the object still in place."""
+    dual = dual_on_table
+    q0 = dual.q_from_dict({f"{s}_{j}": v for s in ("left", "right") for j, v in (
+        ("shoulder_lift_joint", -1.2), ("elbow_joint", 1.6), ("wrist_1_joint", -1.9), ("wrist_2_joint", -1.57))})
+    left, right = facing_poses(z=0.25 + 1.135, half_gap=0.12)
+    q, el, er = reach_poses(dual, q0, left, right)
+    assert el < 1e-3 and er < 1e-3
+    ctl = DualArmController(dual, ControllerConfig(max_joint_speed=5.0, damping=0.002))
+    ctl.set_grasp(q)
+    ctl.begin_transfer(receiver)
+    giver = "left" if receiver == "right" else "right"
+    ctl.set_carrier(giver)
+    start = ctl.object_pose(q)
+    base_gap = np.linalg.norm(ctl.lMr_des.translation)
+
+    def gap_of(qq):
+        dual.update(qq)
+        return np.linalg.norm((dual.placement(dual.tool["left"]).inverse() * dual.placement(dual.tool["right"])).translation)
+
+    def move(qq, a, b, n=500):
+        for i in range(n):
+            s = (i + 1) / n
+            ctl.set_separation(a + (b - a) * (10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5))
+            qq = ctl.step(qq, start, dt=0.01).q
+        return qq
+
+    q = move(q, 0.0, 0.10)
+    assert abs(gap_of(q) - base_gap - 0.10) < 0.003
+    q = move(q, 0.10, 0.0)
+    assert abs(gap_of(q) - base_gap) < 0.003
+    ctl.set_carrier(receiver)
+    q = move(q, 0.0, 0.10)
+    assert abs(gap_of(q) - base_gap - 0.10) < 0.003
+    obj_err = np.linalg.norm(ctl.object_pose(q).translation - start.translation)
+    assert obj_err < 0.004, f"object moved {1000 * obj_err:.1f} mm"
+
+
+def settle(ctl, q, target, n=300, dt=0.01):
+    st = None
+    for _ in range(n):
+        st = ctl.step(q, target, dt=dt)
+        q = st.q
+    return q, st
+
+
+def test_squeeze_pulls_the_hands_together_along_the_grasp_line_and_releases(dual, meeting_q):
+    ctl = DualArmController(dual, ControllerConfig(max_joint_speed=5.0, damping=0.002, max_squeeze=0.01, squeeze_rate=0.05, safe_distance=0.05))
+    ctl.set_grasp(meeting_q)
+    target = ctl.object_pose(meeting_q)
+    gap0 = float(np.linalg.norm(ctl.lMr_des.translation))
+
+    def gap(q):
+        dual.update(q)
+        return float(np.linalg.norm((dual.placement(dual.tool["left"]).inverse() * dual.placement(dual.tool["right"])).translation))
+
+    ctl.set_squeeze(0.02)                      # asked for more than max_squeeze: clamped to 1 cm
+    q, st = settle(ctl, meeting_q, target)
+    assert st.squeeze == pytest.approx(0.01) and gap(q) == pytest.approx(gap0 - 0.01, abs=1e-3)
+    assert abs(st.axial_error) < 1e-3
+    ctl.set_squeeze(0.0)
+    q, st = settle(ctl, q, target)
+    assert st.squeeze == pytest.approx(0.0) and gap(q) == pytest.approx(gap0, abs=1e-3)
+
+
+def test_squeeze_is_applied_gradually_and_bad_values_refused(dual, meeting_q):
+    ctl = DualArmController(dual, ControllerConfig(squeeze_rate=0.005))
+    ctl.set_grasp(meeting_q)
+    ctl.set_squeeze(0.01)
+    st = ctl.step(meeting_q, ctl.object_pose(meeting_q), dt=0.1)
+    assert st.squeeze == pytest.approx(0.0005)
+    with pytest.raises(ValueError):
+        ctl.set_squeeze(float("nan"))
+
+
+def test_far_object_target_is_pulled_back_and_flagged(dual, meeting_q):
+    ctl = DualArmController(dual, ControllerConfig(max_target_jump=0.1))
+    ctl.set_grasp(meeting_q)
+    here = ctl.object_pose(meeting_q)
+    far = pin.SE3(here.rotation, here.translation + np.array([0.0, 0.0, 0.5]))
+    st = ctl.step(meeting_q, far, dt=0.01)
+    assert st.target_clamped and st.obj_error == pytest.approx(0.5, abs=1e-3)
+    assert not ctl.step(meeting_q, here, dt=0.01).target_clamped

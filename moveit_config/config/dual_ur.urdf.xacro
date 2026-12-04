@@ -27,6 +27,9 @@ now supported — see dual_ur.gazebo.launch.py.
     <!-- Opt-in per-arm D435 head camera (default off, matches dual_ur.srdf.xacro's
          same-named arg for its camera-mount disable_collisions entries). -->
     <xacro:arg name="use_dual_cameras" default="false"/>
+    <!-- Contact sensors on the OnRobot RG2/RG6 finger tips (publish gz Contacts on /dual/contact/<side>_f<finger>_c<n>);
+         needs the world's gz-sim-contact-system and the bridge in dual_ur.gazebo.launch.py (fingertip_contact:=true). -->
+    <xacro:arg name="fingertip_contact" default="false"/>
 
     <xacro:include filename="$(find ur_description)/urdf/ur_macro.xacro" />
     <xacro:include filename="$(find moveit_config)/config/ur.ros2_control.xacro" />
@@ -89,6 +92,28 @@ now supported — see dual_ur.gazebo.launch.py.
     <gazebo>
       <disableFixedJointLumping>true</disableFixedJointLumping>
     </gazebo>
+
+    <xacro:macro name="fingertip_contact_sensor" params="side finger idx collision">
+      <gazebo reference="${side}_gripper_finger_${finger}_finger_tip">
+        <sensor name="${side}_f${finger}_c${idx}" type="contact">
+          <always_on>true</always_on>
+          <update_rate>50</update_rate>
+          <topic>/dual/contact/${side}_f${finger}_c${idx}</topic>
+          <contact><collision>${collision}</collision></contact>
+        </sensor>
+      </gazebo>
+    </xacro:macro>
+    <xacro:macro name="fingertip_contacts" params="side finger">
+      <xacro:fingertip_contact_sensor side="${side}" finger="${finger}" idx="0" collision="${side}_gripper_finger_${finger}_finger_tip_collision"/>
+      <xacro:fingertip_contact_sensor side="${side}" finger="${finger}" idx="1" collision="${side}_gripper_finger_${finger}_finger_tip_collision_1"/>
+      <xacro:fingertip_contact_sensor side="${side}" finger="${finger}" idx="2" collision="${side}_gripper_finger_${finger}_finger_tip_fixed_joint_lump__${side}_gripper_finger_${finger}_flex_finger_collision_2"/>
+    </xacro:macro>
+    <xacro:if value="$(arg fingertip_contact)">
+      <xacro:fingertip_contacts side="left" finger="1"/>
+      <xacro:fingertip_contacts side="left" finger="2"/>
+      <xacro:fingertip_contacts side="right" finger="1"/>
+      <xacro:fingertip_contacts side="right" finger="2"/>
+    </xacro:if>
 
     <xacro:if value="$(arg use_dual_cameras)">
       <xacro:intel_rgbd_cam_d435 prefix="left_" parent_link="left_base_link"/>
