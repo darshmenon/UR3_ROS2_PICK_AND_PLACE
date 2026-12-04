@@ -1,0 +1,93 @@
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 0
+    Name: Displays
+    Property Tree Widget:
+      Expanded:
+        - /MotionPlanning1
+        - /MotionPlanning1/Planning Request1
+        - /MotionPlanning1/Planned Path1
+      Splitter Ratio: 0.55
+    Tree Height: 300
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.25
+      Cell Size: 0.1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 164
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 16
+      Reference Frame: <Fixed Frame>
+      Value: true
+    - Class: moveit_rviz_plugin/MotionPlanning
+      Enabled: true
+      Name: MotionPlanning
+      Move Group Namespace: ""
+      Robot Description: robot_description
+      Planning Scene Topic: /monitored_planning_scene
+      Acceleration_Scaling_Factor: 0.3
+      Velocity_Scaling_Factor: 0.3
+      Scene Geometry:
+        Scene Alpha: 0.9
+        Scene Color: 120; 170; 120
+        Show Scene Geometry: true
+      Scene Robot:
+        Robot Alpha: 1
+        Show Robot Visual: true
+        Show Robot Collision: false
+      Planning Request:
+        Planning Group: arm
+        Interactive Marker Size: 0.12
+        Query Start State: false
+        Query Goal State: true
+        Goal State Color: 250; 128; 0
+        Goal State Alpha: 0.7
+      Planned Path:
+        Trajectory Topic: /display_planned_path
+        Robot Alpha: 0.4
+        Loop Animation: false
+        Show Robot Visual: true
+        Show Trail: false
+        State Display Time: 0.05 s
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Enabled: false
+      Marker Scale: 0.2
+      Name: TF
+      Show Names: true
+      Value: false
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: base_link
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.7
+      Focal Point:
+        X: 0.15
+        Y: 0
+        Z: 0.2
+      Name: Current View
+      Pitch: 0.45
+      Target Frame: <Fixed Frame>
+      Yaw: 0.8
+      Value: Orbit (rviz_default_plugins)
+Window Geometry:
+  Height: 1000
+  Width: 1600
+  X: 70
+  Y: 40
