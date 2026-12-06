@@ -445,6 +445,14 @@ ros2 service call /dual/release std_srvs/srv/Trigger {}
 
 <p align="center"><img src="assets/gifs/dual_arm_carry.gif" width="480"></p>
 
+Bottle opening (work in progress): the left hand holds the bottle, the right hand grips the cap and twists it in regrasp cycles. The arms reach their poses and the bottle stands, but the grip and twist have not completed yet.
+
+<p align="center"><img src="assets/dual_arm_bottle_wip.png" width="480"></p>
+
+```bash
+python3 testing/dual_sim_test.py --gripper onrobot_rg2 --bottle --turns 1.0   # headless sim, set --domain for an isolated ROS_DOMAIN_ID
+```
+
 Note: the object/place/bin/handover poses in the per-arm pipelines are placeholders from the single-arm demo and are not yet confirmed reachable.
 
 ---
