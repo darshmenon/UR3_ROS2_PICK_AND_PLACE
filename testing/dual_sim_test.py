@@ -57,6 +57,39 @@ def bar_sdf(x, y, z, length, width, height, mass):
             "</link></model></sdf>") % (pose, mass, ixx, iyy, izz, geom, geom, color, color)
 
 
+def bottle_sdf(x, y, z_base):
+    """A bottle (6 cm wide, 8 cm tall) with a 5.5 cm cap on a free revolute joint about the vertical axis. Gazebo has no
+    threads: the cap simply spins on the body with a little friction, so the task tests the grasps and the twisting
+    motion, not real unscrewing forces. The joint angle is published on /world/default/model/bottle/joint_state."""
+    def cyl(r, h, name, z, mass):
+        izz = 0.5 * mass * r * r
+        ixx = mass * (3 * r * r + h * h) / 12
+        return (f'<link name="{name}"><pose>0 0 {z} 0 0 0</pose><inertial><mass>{mass}</mass><inertia><ixx>{ixx:.3e}</ixx>'
+                f'<iyy>{ixx:.3e}</iyy><izz>{izz:.3e}</izz></inertia></inertial>'
+                f'<collision name="c"><geometry><cylinder><radius>{r}</radius><length>{h}</length></cylinder></geometry>'
+                f'<surface><friction><ode><mu>2.0</mu><mu2>2.0</mu2></ode></friction></surface></collision>'
+                f'<visual name="v"><geometry><cylinder><radius>{r}</radius><length>{h}</length></cylinder></geometry>'
+                f'<material><ambient>{"0.2 0.5 0.9 1" if name == "body" else "0.9 0.2 0.1 1"}</ambient></material></visual></link>')
+    return (f'<sdf version="1.9"><model name="bottle"><pose>{x} {y} {z_base} 0 0 0</pose>'
+            + cyl(0.03, 0.08, "body", 0.04, 0.3) + cyl(0.0275, 0.03, "cap", 0.095, 0.03) +
+            '<joint name="cap_joint" type="revolute"><parent>body</parent><child>cap</child><axis><xyz>0 0 1</xyz>'
+            '<limit><lower>-1e16</lower><upper>1e16</upper></limit><dynamics><damping>0.001</damping><friction>0.005</friction></dynamics></axis></joint>'
+            '<plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher"/>'
+            '</model></sdf>')
+
+
+def cap_angle():
+    """Cap joint angle (rad) read from the bottle's joint_state topic, or None."""
+    import re
+    try:
+        out = subprocess.run(["gz", "topic", "-e", "-t", "/world/default/model/bottle/joint_state", "-n", "1"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:       # noqa: BLE001
+        return None
+    m = re.search(r"cap_joint.*?position:\s*([-+0-9.eE]+)", out, re.S)
+    return float(m.group(1)) if m else None
+
+
 def gz_create(sdf):
     subprocess.run(["gz", "service", "-s", "/world/default/create", "--reqtype", "gz.msgs.EntityFactory",
                     "--reptype", "gz.msgs.Boolean", "--timeout", "5000", "--req", f'sdf: "{sdf.replace(chr(34), chr(39))}"'],
@@ -212,6 +245,11 @@ def main():
     ap.add_argument("--pad-z", type=float, default=None, help="override the distance from tool0 to the pad centre (m) for the selected gripper")
     ap.add_argument("--gripper", default="robotiq_2f_85")
     ap.add_argument("--settle", type=float, default=70.0)
+    ap.add_argument("--joint-limits", default="", help="UR joint_limits.yaml for the robot model (efforts scaled up, to test whether the joints saturate while holding the plank)")
+    ap.add_argument("--plank-mass", type=float, default=0.2, help="mass of the plank in kg (inertia is kept)")
+    ap.add_argument("--bottle", action="store_true", help="bimanual bottle task: the left hand holds the bottle, the right hand grips the cap and twists it in regrasp cycles")
+    ap.add_argument("--turns", type=float, default=1.0, help="with --bottle: cap turns needed for success")
+    ap.add_argument("--no-bar", action="store_true", help="with --together: same descent, grasp and lift but without spawning the plank (is the arm lag from the payload or from the motion?)")
     ap.add_argument("--object", action="store_true", help="spawn a block between the hands and hold it with both grippers")
     ap.add_argument("--pick", action="store_true", help="pick the block up from the table, carry it and set it back down (implies --object)")
     ap.add_argument("--record-from-grasp", action="store_true", help="with --pick: start saving frames once both grippers hold the plank")
@@ -312,7 +350,7 @@ def main():
 
     (REPO / "logs").mkdir(exist_ok=True)
     sim = subprocess.Popen(["bash", "-c", src + f"exec ros2 launch ur_gazebo dual_ur.gazebo.launch.py use_gazebo_gui:={'true' if args.gui else 'false'} "
-                            f"use_rviz:=false use_move_group:=false gripper:={args.gripper}" + (" fingertip_contact:=true" if args.contact else "")], env=env,
+                            f"use_rviz:=false use_move_group:=false gripper:={args.gripper}" + (" fingertip_contact:=true" if args.contact else "") + (f" joint_limit_params:={args.joint_limits}" if args.joint_limits else "")], env=env,
                            stdout=open(REPO / "logs" / "dual_sim.log", "w"), stderr=subprocess.STDOUT, preexec_fn=os.setsid)
     time.sleep(args.settle)
     coord = subprocess.Popen(["bash", "-c", src + "exec ros2 run ur_dual_coordination coordinator_node.py --ros-args -p transfer_style:=" + args.transfer_style + (f" -p gripper_effort:={args.grip_effort}" if args.grip_effort else "") + (f" -p command_horizon:={args.command_horizon}" if args.command_horizon else "") + "".join(f" -p {x}" for x in args.coord_param)],
@@ -450,6 +488,65 @@ def main():
             1000 * slip, 1000 * drop, after[2], "PASS" if ok else "FAIL"), flush=True)
         return 0 if ok else 1
 
+    def run_bottle():
+        """Left hand grips the bottle body from the side, right hand grips the cap from above; the right wrist then turns
+        the cap, opens, turns back, closes, and repeats until the cap has turned --turns times (or cycles run out)."""
+        import math
+        dual.lower = np.maximum(dual.lower, -3.0)       # the sim controller rejects trajectories beyond +-pi
+        dual.upper = np.minimum(dual.upper, 3.0)
+        pad = 0.14 + PAD_SHIFT
+        stand = 0.03     # the bottle stands on a 3 cm block so the left hand clears the work table
+        tz, bx, by, body_mid, cap_mid = 0.04 + stand, 0.25, -0.12, 0.04, 0.095   # table top + stand in the dual-arm frame (table top is world 1.055 m)
+        r_left = np.column_stack([[0, 0, -1], [1, 0, 0], [0, -1, 0]])    # approach along -y, jaws close along world x
+        r_cap = np.column_stack([[0, -1, 0], [-1, 0, 0], [0, 0, -1]])    # top-down, jaws close along world x, wrist_3 near +0.7 (room to twist)
+
+        def hands(standoff, cap_up):
+            return (pin.SE3(r_left, np.array([bx, by + pad + standoff, tz + body_mid])),
+                    pin.SE3(r_cap, np.array([bx, by, tz + cap_mid + pad + cap_up])))
+
+        q_cur, el, er = reach_poses(dual, q0, *hands(0.10, 0.05), iterations=800, q_ref=q0, posture_gain=0.3)
+        print(f"bottle hover pose residual {el:.1e}, {er:.1e}", flush=True)
+        go_to(q_cur, "hover pose")
+        gz_create('<sdf version="1.9"><model name="bottle_stand"><static>true</static><pose>%f %f %f 0 0 0</pose><link name="l">'
+                  '<collision name="c"><geometry><box><size>0.10 0.10 %f</size></box></geometry></collision>'
+                  '<visual name="v"><geometry><box><size>0.10 0.10 %f</size></box></geometry><material><ambient>0.5 0.5 0.5 1</ambient></material></visual>'
+                  '</link></model></sdf>' % (bx, by, 1.055 + stand / 2, stand, stand))
+        gz_create(bottle_sdf(bx, by, 1.055 + stand + 0.002))
+        time.sleep(2.0)
+        for st in np.linspace(0.10, 0.0, 4)[1:]:
+            q_cur, _, _ = reach_poses(dual, q_cur, *hands(st, 0.05), iterations=300, q_ref=q0, posture_gain=0.3)
+            go_to(q_cur, "left approaches the bottle")
+        close_grippers(node, sides=("left",))
+        print("   left hand holds the bottle", flush=True)
+        for up in np.linspace(0.05, 0.0, 3)[1:]:
+            q_cur, _, _ = reach_poses(dual, q_cur, *hands(0.0, up), iterations=300, q_ref=q0, posture_gain=0.3)
+            go_to(q_cur, "right descends onto the cap")
+        close_grippers(node, sides=("right",))
+        print("   right hand holds the cap", flush=True)
+        col = dual.col["right_wrist_3_joint"]
+        a0 = cap_angle() or 0.0
+        need = 2 * math.pi * args.turns
+        room_up, room_down = dual.upper[col] - q_cur[col], q_cur[col] - dual.lower[col]
+        sign = 1.0 if room_up >= room_down else -1.0
+        delta = sign * min(2.5, max(room_up, room_down) - 0.05)
+        for cycle in range(1, 13):
+            q_turn = q_cur.copy()
+            q_turn[col] += delta
+            go_to(q_turn, f"cycle {cycle}: twist")
+            time.sleep(1.0)
+            a = cap_angle()
+            turned = None if a is None else abs(a - a0)
+            print(f"   cycle {cycle}: cap turned {None if turned is None else round(turned, 2)} of {need:.2f} rad (hand turned {abs(delta):.2f})", flush=True)
+            if turned is not None and turned >= 0.9 * need:
+                print(f"bottle: cap turned {turned:.2f} rad in {cycle} cycles -> PASS", flush=True)
+                return 0
+            close_grippers(node, position=0.0, sides=("right",))       # open
+            go_to(q_cur, f"cycle {cycle}: turn back")
+            close_grippers(node, sides=("right",))
+        a = cap_angle()
+        print(f"bottle: cap turned {None if a is None else round(abs(a - a0), 2)} of {need:.2f} rad -> FAIL", flush=True)
+        return 1
+
     result = {}
     try:
         t_end = time.time() + 40
@@ -459,16 +556,19 @@ def main():
                 break
             except Exception:       # noqa: BLE001
                 time.sleep(1.0)
-        for stale in ("red_box", "carry_bar"):       # the world's own prop(s): the test spawns its object where it needs it
+        for stale in ("red_box", "carry_bar", "bottle", "bottle_stand"):       # the world's own prop(s): the test spawns its object where it needs it
             subprocess.run(["gz", "service", "-s", "/world/default/remove", "--reqtype", "gz.msgs.Entity", "--reptype", "gz.msgs.Boolean",
                             "--timeout", "5000", "--req", f'name: "{stale}" type: MODEL'], check=False, capture_output=True)
+        if args.bottle:
+            return run_bottle()
         if args.pick:
             print("sending both arms above the plank", flush=True)
             go_to(q_pre, "hover pose")
             hover_mid = (tool_pose("left").translation if args.pick_giver_center
                          else 0.5 * (tool_pose("left").translation + tool_pose("right").translation))
             # spawn the plank right under the hands as they actually are (they sit up to ~2 cm off the commanded x)
-            gz_create(bar_sdf(hover_mid[0], hover_mid[1], 1.015 + 0.052, 0.32, args.plank_width, 0.10, 0.2))
+            if not args.no_bar:
+                gz_create(bar_sdf(hover_mid[0], hover_mid[1], 1.015 + 0.052, 0.32, args.plank_width, 0.10, args.plank_mass))
             time.sleep(2.0)
         if args.sequential:
             return run_sequential()

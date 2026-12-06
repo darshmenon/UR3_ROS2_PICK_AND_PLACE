@@ -33,6 +33,9 @@ class ControllerConfig:
     squeeze_rate: float = 0.005    # m/s: how fast the preload is applied or released
     max_target_jump: float = 0.3   # m: an object target further than this from the object is pulled back to this
     max_target_turn: float = 0.8   # rad: same for rotation
+    comply_rate: float = 0.0       # 1/s: how fast the commanded relative pose yields toward the measured one (0 = rigid, off)
+    comply_leak: float = 0.5       # 1/s: the yield decays back toward zero at this rate
+    max_comply: float = 0.02       # m (rotation: 5x this in rad): largest yield of the relative pose
 
 
 @dataclass
@@ -45,6 +48,7 @@ class State:
     squeeze: float = 0.0            # m: preload being applied now
     axial_error: float = 0.0        # m: measured hand separation along the grasp line minus commanded (>0 pulling apart, <0 squeezed)
     target_clamped: bool = False    # the object target was too far away and was pulled back
+    comply: float = 0.0             # m: size of the relative-pose yield (translation part) now applied
 
 
 def _pinv(J: np.ndarray, damping: float) -> np.ndarray:
@@ -65,6 +69,7 @@ class DualArmController:
         self._carrier: Optional[str] = None
         self._squeeze_goal = 0.0
         self._squeeze = 0.0
+        self._comply = np.zeros(6)
 
     def set_squeeze(self, metres: float):
         """Preload the grasp: command the hands `metres` closer together along the line between them, so the object is
@@ -86,6 +91,7 @@ class DualArmController:
             object_in_left = pin.SE3(np.eye(3), mid)
         self.lMo = object_in_left
         self.q_posture = q.copy()
+        self._comply = np.zeros(6)
 
     def begin_transfer(self, receiver: str):
         """Prepare a handover: from now `receiver` carries the object and `set_separation` can move the other hand away.
@@ -123,14 +129,30 @@ class DualArmController:
         else:
             self.lMo = self._base_lMo
 
+    def relative_drift(self, q: np.ndarray) -> float:
+        """Metres the hands are off the held relative pose at joint state `q` (use the measured joints)."""
+        if self.lMr_des is None:
+            raise ValueError("call set_grasp first")
+        self.d.update(q)
+        lMr = self.d.placement(self.d.tool["left"]).inverse() * self.d.placement(self.d.tool["right"])
+        return float(np.linalg.norm((self.lMr_des.inverse() * lMr).translation))
+
     def object_pose(self, q: np.ndarray) -> pin.SE3:
         self.d.update(q)
         return self.d.placement(self.d.tool["left"]) * self.lMo
 
     # -- one control step ----------------------------------------------------------------------------
     def step(self, q: np.ndarray, obj_target: pin.SE3, obj_twist_ff: Optional[np.ndarray] = None,
-             dt: float = 0.02) -> State:
+             dt: float = 0.02, q_meas: Optional[np.ndarray] = None) -> State:
         c, d = self.cfg, self.d
+        if not (np.all(np.isfinite(q)) and np.isfinite(dt) and dt > 0):
+            raise ValueError("joint state and time step must be finite (dt > 0)")
+        meas_lMr = None
+        if q_meas is not None and c.comply_rate > 0:
+            if not np.all(np.isfinite(q_meas)):
+                raise ValueError("measured joint state must be finite")
+            d.update(q_meas)
+            meas_lMr = d.placement(d.tool["left"]).inverse() * d.placement(d.tool["right"])
         d.update(q)
         fl, fr = d.tool["left"], d.tool["right"]
         oMl, oMr = d.placement(fl), d.placement(fr)
@@ -142,6 +164,15 @@ class DualArmController:
         t_des = self.lMr_des.translation
         axis = t_des / max(float(np.linalg.norm(t_des)), 1e-9)
         lMr_goal = pin.SE3(self.lMr_des.rotation, t_des - self._squeeze * axis)
+        if meas_lMr is not None:
+            # internal-force relief: where the real hands sit relative to each other is the best sensor of the squeeze or
+            # pull the rigid object puts on them, so let the commanded relative pose follow it (slowly, bounded, leaky)
+            e_meas = pin.log6(lMr_goal.inverse() * meas_lMr).vector
+            self._comply += dt * (c.comply_rate * e_meas - c.comply_leak * self._comply)
+            lim = np.array([c.max_comply] * 3 + [5 * c.max_comply] * 3)
+            self._comply = np.clip(self._comply, -lim, lim)
+        if np.any(self._comply):
+            lMr_goal = lMr_goal * pin.exp6(pin.Motion(self._comply))
         axial_error = float(axis @ (lMr.translation - lMr_goal.translation))
         e_rel = pin.log6(lMr_goal.inverse() * lMr).vector
         J_rel = JR - lMr.inverse().action @ JL
@@ -191,7 +222,7 @@ class DualArmController:
         q_next = np.clip(q + dq * dt, d.lower + 1e-3, d.upper - 1e-3)
         return State(q=q_next, obj_error=obj_err_raw, rel_error=float(np.linalg.norm(e_rel)),
                      min_distance=dmin, saturated=saturated, squeeze=self._squeeze, axial_error=axial_error,
-                     target_clamped=clamped)
+                     target_clamped=clamped, comply=float(np.linalg.norm(self._comply[:3])))
 
     # -- internals -----------------------------------------------------------------------------------
     def _solve(self, J1, v1, J2, v2, post, free):

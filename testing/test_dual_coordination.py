@@ -296,3 +296,79 @@ def test_far_object_target_is_pulled_back_and_flagged(dual, meeting_q):
     st = ctl.step(meeting_q, far, dt=0.01)
     assert st.target_clamped and st.obj_error == pytest.approx(0.5, abs=1e-3)
     assert not ctl.step(meeting_q, here, dt=0.01).target_clamped
+
+
+def test_step_refuses_non_finite_joint_state_or_bad_time_step(dual, meeting_q):
+    ctl = DualArmController(dual)
+    ctl.set_grasp(meeting_q)
+    target = ctl.object_pose(meeting_q)
+    bad = meeting_q.copy()
+    bad[0] = float("nan")
+    with pytest.raises(ValueError):
+        ctl.step(bad, target, dt=0.01)
+    for dt in (0.0, -0.01, float("nan")):
+        with pytest.raises(ValueError):
+            ctl.step(meeting_q, target, dt=dt)
+
+
+def test_arm_joints_tool_frame_and_guard_links_are_configurable(dual):
+    xml = subprocess.run(["xacro", str(REPO / "moveit_config/config/dual_ur.urdf.xacro"), "gripper:=robotiq_2f_85"],
+                         capture_output=True, text=True, check=True).stdout
+    custom = DualArm(xml, tool_frame="wrist_3_link", guard_links=("forearm_link", "wrist_3_link"))
+    assert custom.nv == dual.nv and custom.arm_joints == dual.arm_joints
+    assert custom.tool["left"] != dual.tool["left"] and len(custom.guard["left"]) == 2
+    with pytest.raises(ValueError):
+        DualArm(xml, guard_links=())
+    with pytest.raises(Exception):                         # a joint that does not exist in the robot is refused
+        DualArm(xml, arm_joints=("shoulder_pan_joint", "no_such_joint"))
+
+
+def _meas_with_right_pushed_out(dual, q, metres):
+    """Joint state whose hands are `metres` further apart than at q (the real arms lagging unevenly)."""
+    L, R = dual.placement(dual.tool["left"]), dual.placement(dual.tool["right"])
+    ctl = DualArmController(dual)
+    q2, _, _ = reach_poses(dual, q, L, pin.SE3(R.rotation, R.translation + metres * (R.translation - L.translation) /
+                                                    np.linalg.norm(R.translation - L.translation)))
+    return q2
+
+
+def test_compliance_is_off_by_default_and_follows_the_measured_hands_when_on(dual, meeting_q):
+    off = DualArmController(dual, ControllerConfig())
+    off.set_grasp(meeting_q)
+    target = off.object_pose(meeting_q)
+    meas = _meas_with_right_pushed_out(dual, meeting_q, 0.01)
+    for _ in range(100):
+        st = off.step(meeting_q, target, dt=0.01, q_meas=meas)
+    assert st.comply == 0.0
+
+    on = DualArmController(dual, ControllerConfig(comply_rate=2.0, max_comply=0.02))
+    on.set_grasp(meeting_q)
+    for _ in range(100):
+        st = on.step(meeting_q, target, dt=0.01, q_meas=meas)
+    assert 0.002 < st.comply <= 0.02 + 1e-9                # yields toward the 10 mm the real hands are apart, bounded
+
+
+def test_compliance_is_bounded_and_resets_on_a_new_grasp(dual, meeting_q):
+    ctl = DualArmController(dual, ControllerConfig(comply_rate=50.0, comply_leak=0.0, max_comply=0.005))
+    ctl.set_grasp(meeting_q)
+    target = ctl.object_pose(meeting_q)
+    meas = _meas_with_right_pushed_out(dual, meeting_q, 0.03)
+    for _ in range(200):
+        st = ctl.step(meeting_q, target, dt=0.01, q_meas=meas)
+    assert st.comply <= 0.005 + 1e-9 and st.comply > 0.004
+    ctl.set_grasp(meeting_q)
+    assert ctl.step(meeting_q, target, dt=0.01).comply == 0.0
+    bad = meas.copy()
+    bad[0] = float("nan")
+    with pytest.raises(ValueError):
+        ctl.step(meeting_q, target, dt=0.01, q_meas=bad)
+
+
+def test_relative_drift_is_zero_at_the_grasp_and_grows_with_a_pushed_out_hand(dual, meeting_q):
+    ctl = DualArmController(dual)
+    with pytest.raises(ValueError):
+        ctl.relative_drift(meeting_q)
+    ctl.set_grasp(meeting_q)
+    assert ctl.relative_drift(meeting_q) == pytest.approx(0.0, abs=1e-9)
+    moved = _meas_with_right_pushed_out(dual, meeting_q, 0.02)
+    assert ctl.relative_drift(moved) == pytest.approx(0.02, abs=2e-3)

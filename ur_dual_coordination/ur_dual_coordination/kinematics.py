@@ -18,9 +18,15 @@ GUARD_LINKS = ("upper_arm_link", "forearm_link", "wrist_2_link", "wrist_3_link",
 class DualArm:
     """Pinocchio model of left_*/right_* UR3 arms with the grippers locked."""
 
-    def __init__(self, urdf_xml: str, tool_frame: str = "tool0"):
+    def __init__(self, urdf_xml: str, tool_frame: str = "tool0", arm_joints: Sequence[str] = ARM_JOINTS,
+                 guard_links: Sequence[str] = GUARD_LINKS):
+        """`arm_joints`: joint-name suffixes of one arm in kinematic order (any arm with left_/right_ prefixes);
+        `tool_frame` and `guard_links` are link-name suffixes. The defaults describe the UR3."""
+        if not arm_joints or not guard_links:
+            raise ValueError("arm_joints and guard_links must not be empty")
+        self.arm_joints = tuple(arm_joints)
         full = pin.buildModelFromXML(urdf_xml)
-        self.joint_names: List[str] = [f"{side}_{j}" for side in ("left", "right") for j in ARM_JOINTS]
+        self.joint_names: List[str] = [f"{side}_{j}" for side in ("left", "right") for j in self.arm_joints]
         lock = [jid for jid, name in enumerate(full.names)
                 if jid != 0 and name not in self.joint_names]
         self.model = pin.buildReducedModel(full, lock, pin.neutral(full))
@@ -28,11 +34,11 @@ class DualArm:
         self.nv = self.model.nv
         # column of each named joint in q / dq
         self.col: Dict[str, int] = {n: self.model.idx_qs[self.model.getJointId(n)] for n in self.joint_names}
-        self.left_cols = [self.col[f"left_{j}"] for j in ARM_JOINTS]
-        self.right_cols = [self.col[f"right_{j}"] for j in ARM_JOINTS]
+        self.left_cols = [self.col[f"left_{j}"] for j in self.arm_joints]
+        self.right_cols = [self.col[f"right_{j}"] for j in self.arm_joints]
         self.tool = {"left": self.model.getFrameId(f"left_{tool_frame}"),
                      "right": self.model.getFrameId(f"right_{tool_frame}")}
-        self.guard = {side: [self.model.getFrameId(f"{side}_{l}") for l in GUARD_LINKS] for side in ("left", "right")}
+        self.guard = {side: [self.model.getFrameId(f"{side}_{l}") for l in guard_links] for side in ("left", "right")}
         self.lower = np.array(self.model.lowerPositionLimit)
         self.upper = np.array(self.model.upperPositionLimit)
 

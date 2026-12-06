@@ -38,7 +38,8 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from ur_dual_coordination.controller import ControllerConfig, DualArmController
 from ur_dual_coordination.handover import HandoverConfig, HandoverSequence, gripper_state_with_contact
 from ur_dual_coordination.pregrasp import PreGraspConfig, PreGraspSequence, PreGraspStep
-from ur_dual_coordination.kinematics import ARM_JOINTS, DualArm
+from ur_dual_coordination.grip_monitor import GripMonitor, GripMonitorConfig
+from ur_dual_coordination.kinematics import ARM_JOINTS, GUARD_LINKS, DualArm
 
 
 def min_jerk(t: float) -> float:
@@ -53,6 +54,13 @@ class DualCoordinator(Node):
         self.declare_parameter("command_horizon", 0.02)       # s; fixed time_from_start of each streamed point (0 scales it with the joint lag, which crawled at ~0.04 rad/s in simulation)
         self.declare_parameter("max_object_speed", 0.05)      # m/s along the object path
         self.declare_parameter("min_move_time", 1.5)          # s
+        self.declare_parameter("arm_joints", list(ARM_JOINTS))  # joint-name suffixes of one arm, in order (other arms: set these)
+        self.declare_parameter("tool_frame", "tool0")           # tool link suffix for the hands
+        self.declare_parameter("guard_links", list(GUARD_LINKS))  # link suffixes sampled for the arm-to-arm distance check
+        self.declare_parameter("comply_rate", 0.0)             # 1/s: let the commanded hand-to-hand pose yield toward the measured one (0 = rigid)
+        self.declare_parameter("max_comply", 0.02)             # m: largest yield
+        self.declare_parameter("grip_monitor", False)          # closed loop: slow down, tighten or stop when a finger creeps or the hands drift
+        self.declare_parameter("tighten_effort_factor", 1.5)   # effort multiplier when a slipping hand is tightened
         self.declare_parameter("grasp_squeeze", 0.0)          # m: preload pressing the hands together once holding (0 = off, capped at 1 cm)
         self.declare_parameter("max_joint_speed", 1.0)        # rad/s
         self.declare_parameter("joint_state_timeout", 0.5)    # s: stop commanding if joint states go stale
@@ -91,6 +99,8 @@ class DualCoordinator(Node):
         self._mode = "idle"                  # idle | holding
         self._path = None                    # (start SE3, goal SE3, t0, duration)
         self._held_pose = None               # object pose captured at /dual/grasp, for /dual/return
+        self._monitor: Optional[GripMonitor] = None
+        self._lost = ""
         self._transfer: Optional[HandoverSequence] = None   # running /dual/transfer, if any
         self._fingers: Dict[str, tuple] = {}  # side -> (finger_joint position, velocity) from /joint_states
         self._contacts: Dict[str, tuple] = {}  # side -> (touching, stamp) from /dual/<side>/fingertip_contact (optional sensor)
@@ -130,8 +140,12 @@ class DualCoordinator(Node):
         if self.dual is not None:
             return
         try:
-            self.dual = DualArm(msg.data)
-            cfg = ControllerConfig(max_joint_speed=self.get_parameter("max_joint_speed").value)
+            self.dual = DualArm(msg.data, tool_frame=str(self.get_parameter("tool_frame").value),
+                                arm_joints=list(self.get_parameter("arm_joints").value),
+                                guard_links=list(self.get_parameter("guard_links").value))
+            cfg = ControllerConfig(max_joint_speed=self.get_parameter("max_joint_speed").value,
+                                   comply_rate=float(self.get_parameter("comply_rate").value),
+                                   max_comply=float(self.get_parameter("max_comply").value))
             self.ctl = DualArmController(self.dual, cfg)
             self.get_logger().info(f"Dual-arm model loaded ({self.dual.nv} joints)")
         except Exception as e:            # noqa: BLE001
@@ -197,7 +211,10 @@ class DualCoordinator(Node):
         self._held_pose = obj
         self._mode, self._path = "holding", (obj, obj, 0.0, 1.0)
         self._close_grippers()
-        self.get_logger().info("grasp: holding, hands frozen")
+        self._lost = ""
+        self._monitor = (GripMonitor(GripMonitorConfig(), self.get_clock().now().nanoseconds * 1e-9)
+                         if self.get_parameter("grip_monitor").value else None)
+        self.get_logger().info("grasp: holding, hands frozen" + (", grip monitor on" if self._monitor else ""))
         response.success = True
         response.message = f"holding: grippers closing, hands frozen; object at {obj.translation.round(3).tolist()}"
         return response
@@ -330,10 +347,21 @@ class DualCoordinator(Node):
             goal.command.max_effort = float(self.get_parameter("gripper_effort").value)
             client.send_goal_async(goal)
 
+    def _tighten(self, side: str):
+        client = self._left_grip if side == "left" else self._right_grip
+        if not client.server_is_ready():
+            return
+        goal = GripperCommand.Goal()
+        goal.command.position = float(self.get_parameter("gripper_close").value)
+        goal.command.max_effort = float(self.get_parameter("gripper_effort").value) * float(self.get_parameter("tighten_effort_factor").value)
+        client.send_goal_async(goal)
+        self.get_logger().warn(f"grip monitor: tightening the {side} hand")
+
     def _release(self, request, response):
         self._mode, self._path, self._transfer = "idle", None, None
         if self.ctl is not None:
             self.ctl.set_squeeze(0.0)
+        self._monitor, self._lost = None, ""
         response.success, response.message = True, "released"
         return response
 
@@ -354,6 +382,9 @@ class DualCoordinator(Node):
                          start.translation + s * (goal.translation - start.translation))
         with self._lock:
             q_meas = self.q.copy()
+        if not np.all(np.isfinite(q_meas)):
+            self._status("joint states contain NaN or inf: not commanding")
+            return
         # Integrate our own command instead of restarting from the measured joints every tick: each step is only
         # a few milliradians, which the arm controller does not follow (the object stalled ~3 cm short). The measured
         # joints are only a safety check: if the arm lags the command by more than resync_threshold, resync to it.
@@ -363,14 +394,31 @@ class DualCoordinator(Node):
             resynced = True
         lag = {}
         for side in ("left", "right"):
-            per = {j: float(self.q_cmd[self.dual.col[f"{side}_{j}"]] - q_meas[self.dual.col[f"{side}_{j}"]]) for j in ARM_JOINTS}
+            per = {j: float(self.q_cmd[self.dual.col[f"{side}_{j}"]] - q_meas[self.dual.col[f"{side}_{j}"]]) for j in self.dual.arm_joints}
             worst = max(per, key=lambda j: abs(per[j]))
             lag[side] = (abs(per[worst]), worst, per)
+        if self._lost:
+            self._status(f"object lost, holding still: {self._lost}")
+            return
+        monitor_speed = 1.0
+        if self._monitor is not None:
+            with self._lock:
+                fingers = {side: pv[0] for side, pv in self._fingers.items()}
+            dec = self._monitor.update(now, fingers, self.ctl.relative_drift(q_meas))
+            monitor_speed = dec.speed_scale
+            for side in dec.tighten:
+                self._tighten(side)
+            if dec.lost:
+                self._lost = dec.lost
+                self.get_logger().error(f"grip monitor: object lost, stopping: {dec.lost}")
+                return
+            if dec.note:
+                self.get_logger().info(f"grip monitor: {dec.note}, speed x{dec.speed_scale:.2f}", throttle_duration_sec=1.0)
         # slow the command as the arms fall behind, so it never reaches the resync snap-back (which breaks the rigid hold)
         slow0, thr = float(self.get_parameter("lag_slow_start").value), float(self.get_parameter("resync_threshold").value)
         worst = float(np.max(np.abs(self.q_cmd - q_meas)))
         speed = 1.0 if slow0 <= 0 or thr <= slow0 else float(np.clip(1.0 - (worst - slow0) / (thr - slow0), 0.05, 1.0))
-        st = self.ctl.step(self.q_cmd, target, dt=dt * speed)
+        st = self.ctl.step(self.q_cmd, target, dt=dt * speed * monitor_speed, q_meas=q_meas)
         self.q_cmd = st.q
         self._publish(st.q, dt)
         meas_err = float(np.linalg.norm(pin.log6(target.inverse() * self.ctl.object_pose(q_meas)).vector[:3]))
@@ -378,6 +426,7 @@ class DualCoordinator(Node):
                      f"arm distance {st.min_distance * 100:.0f} cm" + (f", limits: {st.saturated}" if st.saturated else "")
                      + (f", squeeze {st.squeeze * 1000:.1f} mm (axial {st.axial_error * 1000:+.1f} mm)" if st.squeeze else "")
                      + (", TARGET CLAMPED" if st.target_clamped else "")
+                     + (f", comply {st.comply * 1000:.1f} mm" if st.comply else "")
                      + (f", lag left {lag['left'][0]:.3f} ({lag['left'][1]}) right {lag['right'][0]:.3f} ({lag['right'][1]}) rad"
                         f"{' RESYNC' if resynced else ''}, right joints "
                         + " ".join(f"{v:+.2f}" for v in lag['right'][2].values()))
@@ -388,7 +437,7 @@ class DualCoordinator(Node):
             msg = JointTrajectory()
             # name each joint explicitly and read its position by name: the model's column order need not match
             # the order of any list of names (indexing a name list with a column number sent the wrong names)
-            msg.joint_names = [f"{side}_{j}" for j in ARM_JOINTS]
+            msg.joint_names = [f"{side}_{j}" for j in self.dual.arm_joints]
             pt = JointTrajectoryPoint()
             pt.positions = [float(q_cmd[self.dual.col[n]]) for n in msg.joint_names]
             # A 2.5-tick horizon gets replaced before the arm arrives, so a return

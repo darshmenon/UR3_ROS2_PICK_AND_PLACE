@@ -87,6 +87,10 @@ def generate_launch_description():
         DeclareLaunchArgument("use_rviz", default_value="true", description="Launch RViz2"),
         DeclareLaunchArgument("use_move_group", default_value="true", description="Launch move_group node"),
         DeclareLaunchArgument(
+            "joint_limit_params", default_value="",
+            description="Optional UR joint_limits.yaml to use for the robot model (e.g. with scaled efforts); empty keeps the stock UR3 file.",
+        ),
+        DeclareLaunchArgument(
             "fingertip_contact", default_value="false",
             description="Add contact sensors on the OnRobot finger tips and bridge them to /dual/contact/* (ros_gz_interfaces/Contacts).",
         ),
@@ -123,6 +127,8 @@ def generate_launch_description():
         "use_dual_cameras:=", LaunchConfiguration("use_dual_cameras"),
         " ",
         "fingertip_contact:=", LaunchConfiguration("fingertip_contact"),
+        " ",
+        PythonExpression(["'joint_limit_params:=' + '", LaunchConfiguration("joint_limit_params"), "' if '", LaunchConfiguration("joint_limit_params"), "' else ''"]),
     ])
     robot_description = {'robot_description': ParameterValue(robot_description_content, value_type=str)}
 

@@ -92,6 +92,16 @@ class Demo(Node):
         while self.q is None or not self.ac.wait_for_server(timeout_sec=0.1):
             rclpy.spin_once(self, timeout_sec=0.1)
         self.spin_for(1.0)
+        wall0 = time.time()
+        while rclpy.ok() and time.time() - wall0 < 30:       # tf needs a moment after the sim starts
+            try:
+                self.tool()
+                break
+            except Exception:
+                rclpy.spin_once(self, timeout_sec=0.1)
+        else:
+            print("tf world -> tool0 never became available")
+            return
         q0 = list(self.q)
         q1 = list(q0)
         q1[0] += a.delta
@@ -112,6 +122,7 @@ class Demo(Node):
         rows, spawned, t_spawn, t_contact, t_cancel, p_prev = [], False, None, None, None, None
         p_prev = (self.now_s(), self.tool())
         gz_ok = False
+        wall_start = time.time()
         while rclpy.ok() and not res_f.done():
             rclpy.spin_once(self, timeout_sec=0.02)
             t = self.now_s() - t_start
@@ -136,7 +147,7 @@ class Demo(Node):
                 gh.cancel_goal_async()
                 print(f"t={t:.2f}s guard: trajectory cancelled")
             rows.append([round(t, 3), int(spawned), round(emax, 4), int(self.contact)] + [round(x, 4) for x in self.q])
-            if t > a.duration + 5:
+            if t > a.duration + 5 or time.time() - wall_start > 6 * a.duration + 30:
                 break
 
         self.spin_for(1.0)
