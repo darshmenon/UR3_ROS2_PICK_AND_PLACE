@@ -46,8 +46,8 @@ std::tuple<pcl::PointIndices::Ptr, pcl::ModelCoefficients::Ptr> fitLineRANSAC(
     int ransac_max_iterations,
     const std::unordered_map<size_t, size_t>& projection_map) {
 
-  pcl::PointIndices::Ptr best_inliers(new pcl::PointIndices);
-  pcl::ModelCoefficients::Ptr best_coefficients(new pcl::ModelCoefficients);
+  auto best_inliers = pcl::make_shared<pcl::PointIndices>();
+  auto best_coefficients = pcl::make_shared<pcl::ModelCoefficients>();
   best_coefficients->values.resize(3);
 
   std::random_device rd;
@@ -64,7 +64,7 @@ std::tuple<pcl::PointIndices::Ptr, pcl::ModelCoefficients::Ptr> fitLineRANSAC(
     Eigen::Vector2f p2(cloud->points[idx2].x, cloud->points[idx2].y);
     Eigen::Vector3f line = fitLine(p1, p2);
 
-    pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
+    auto inliers = pcl::make_shared<pcl::PointIndices>();
     for (size_t i = 0; i < cloud->points.size(); ++i) {
       Eigen::Vector2f pt(cloud->points[i].x, cloud->points[i].y);
       if (distanceToLine(pt, line) < ransac_distance_threshold) {
@@ -112,8 +112,8 @@ std::tuple<pcl::PointIndices::Ptr, pcl::ModelCoefficients::Ptr> fitCircleRANSAC(
     double max_allowable_radius,
     const std::unordered_map<size_t, size_t>& projection_map) {
 
-  pcl::PointIndices::Ptr best_inliers(new pcl::PointIndices);
-  pcl::ModelCoefficients::Ptr best_coefficients(new pcl::ModelCoefficients);
+  auto best_inliers = pcl::make_shared<pcl::PointIndices>();
+  auto best_coefficients = pcl::make_shared<pcl::ModelCoefficients>();
   best_coefficients->values.resize(3);
 
   std::random_device rd;
@@ -137,7 +137,7 @@ std::tuple<pcl::PointIndices::Ptr, pcl::ModelCoefficients::Ptr> fitCircleRANSAC(
       continue;
     }
 
-    pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
+    auto inliers = pcl::make_shared<pcl::PointIndices>();
     for (size_t i = 0; i < cloud->points.size(); ++i) {
       Eigen::Vector2f pt(cloud->points[i].x, cloud->points[i].y);
       if (distanceToCircle(pt, circle) < ransac_distance_threshold) {
@@ -194,10 +194,10 @@ pcl::PointIndices::Ptr filterCircleInliers(
     double circle_radius_tolerance,
     double circle_normal_angle_threshold,
     double circle_cluster_tolerance) {
-  pcl::PointIndices::Ptr filtered_inliers(new pcl::PointIndices);
+  auto filtered_inliers = pcl::make_shared<pcl::PointIndices>();
 
   // Step 1: Euclidean Clustering
-  pcl::PointCloud<pcl::PointXYZ>::Ptr inlier_cloud(new pcl::PointCloud<pcl::PointXYZ>);
+  auto inlier_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
   for (const auto& idx : circle_inliers->indices) {
     size_t original_idx = projection_map.at(idx);
     const auto& point = original_cloud->points[original_idx];
@@ -209,7 +209,7 @@ pcl::PointIndices::Ptr filterCircleInliers(
 
   //LOG_INFO("- Circle inlier cloud size before filtering: " + std::to_string(inlier_cloud->points.size()));
 
-  pcl::search::KdTree<pcl::PointXYZ>::Ptr tree(new pcl::search::KdTree<pcl::PointXYZ>);
+  auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZ>>();
   tree->setInputCloud(inlier_cloud);
 
   std::vector<pcl::PointIndices> clusters;
@@ -307,10 +307,10 @@ pcl::PointIndices::Ptr filterLineInliers(
   double line_curvature_threshold,
   double line_cluster_tolerance) {
 
-  pcl::PointIndices::Ptr filtered_inliers(new pcl::PointIndices);
+  auto filtered_inliers = pcl::make_shared<pcl::PointIndices>();
 
   // Step 1: Euclidean Clustering
-  pcl::PointCloud<pcl::PointXYZ>::Ptr inlier_cloud(new pcl::PointCloud<pcl::PointXYZ>);
+  auto inlier_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
   for (const auto& idx : line_inliers->indices) {
     size_t original_idx = projection_map.at(idx);
     const auto& point = original_cloud->points[original_idx];
@@ -322,7 +322,7 @@ pcl::PointIndices::Ptr filterLineInliers(
 
   //LOG_INFO("- Line inlier cloud size before filtering: " + std::to_string(inlier_cloud->points.size()));
 
-  pcl::search::KdTree<pcl::PointXYZ>::Ptr tree(new pcl::search::KdTree<pcl::PointXYZ>);
+  auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZ>>();
   tree->setInputCloud(inlier_cloud);
 
   std::vector<pcl::PointIndices> clusters;
@@ -679,7 +679,7 @@ std::vector<moveit_msgs::msg::CollisionObject> segmentObjects(
     // - Maintain a mapping between each 2D projected point and its original 3D point
     // - NOTE: This implementation assumes the surface plane is z=0.
     // - If a different plane is required, the projection step should be modified accordingly.
-    pcl::PointCloud<pcl::PointXY>::Ptr projected_cloud(new pcl::PointCloud<pcl::PointXY>);
+    auto projected_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXY>>();
     std::unordered_map<size_t, size_t> projection_map;
 
     for (size_t i = 0; i < cluster->points.size(); ++i) {
@@ -705,7 +705,7 @@ std::vector<moveit_msgs::msg::CollisionObject> segmentObjects(
     projected_cloud->is_dense = true;  // Assuming no invalid (NaN, Inf) points in the projection
 
     // Create a copy of the original projected cloud
-    pcl::PointCloud<pcl::PointXY>::Ptr original_projected_cloud_copy(new pcl::PointCloud<pcl::PointXY>);
+    auto original_projected_cloud_copy = pcl::make_shared<pcl::PointCloud<pcl::PointXY>>();
     pcl::copyPointCloud(*projected_cloud, *original_projected_cloud_copy);
 
     // Log the successful projection
@@ -983,7 +983,7 @@ std::vector<moveit_msgs::msg::CollisionObject> segmentObjects(
         }
 
         // Create a new point cloud called cloud_without_inliers that is the projected cloud minus the inliers_to_remove
-        pcl::PointCloud<pcl::PointXY>::Ptr cloud_without_inliers(new pcl::PointCloud<pcl::PointXY>);
+        auto cloud_without_inliers = pcl::make_shared<pcl::PointCloud<pcl::PointXY>>();
         for (size_t i = 0; i < projected_cloud->points.size(); ++i) {
           if (inliers_to_remove.find(i) == inliers_to_remove.end()) {
             cloud_without_inliers->points.push_back(projected_cloud->points[i]);

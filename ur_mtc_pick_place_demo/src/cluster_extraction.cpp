@@ -23,17 +23,17 @@ extractClusters(
   LOG_INFO("Starting cluster extraction. Input cloud size: " + std::to_string(input_cloud->size()) + " points");
 
   // Create a KdTree object for the search method of the extraction
-  auto tree = std::make_shared<pcl::search::KdTree<PointXYZRGBNormalRSD>>();
+  auto tree = pcl::make_shared<pcl::search::KdTree<PointXYZRGBNormalRSD>>();
 
   // Create indices for the full point cloud
-  pcl::IndicesPtr indices(new std::vector<int>);
+  auto indices = std::make_shared<std::vector<int>>();
   indices->resize(input_cloud->size());
   for (std::size_t i = 0; i < input_cloud->size(); ++i) {
     (*indices)[i] = static_cast<int>(i);
   }
 
   // Extract normals from the input cloud
-  pcl::PointCloud<pcl::Normal>::Ptr normals(new pcl::PointCloud<pcl::Normal>);
+  auto normals = pcl::make_shared<pcl::PointCloud<pcl::Normal>>();
   normals->resize(input_cloud->size());
   for (std::size_t i = 0; i < input_cloud->size(); ++i) {
     normals->points[i].normal_x = input_cloud->points[i].normal_x;
@@ -59,7 +59,7 @@ extractClusters(
 
   std::vector<pcl::PointCloud<PointXYZRGBNormalRSD>::Ptr> clusters;
   for (const auto& indices : cluster_indices) {
-    auto cluster = std::make_shared<pcl::PointCloud<PointXYZRGBNormalRSD>>();
+    auto cluster = pcl::make_shared<pcl::PointCloud<PointXYZRGBNormalRSD>>();
     for (const auto& index : indices.indices) {
       cluster->points.push_back(input_cloud->points[index]);
     }

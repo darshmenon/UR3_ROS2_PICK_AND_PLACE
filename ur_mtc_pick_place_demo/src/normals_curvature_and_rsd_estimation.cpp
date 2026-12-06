@@ -28,15 +28,15 @@ estimateNormalsCurvatureAndRSD(
   LOG_INFO("Starting normal, curvature, and RSD estimation. Input cloud size: " + std::to_string(input_cloud->size()) + " points");
 
   // Output: Point Cloud with Normal Vectors, Curvature Values, and RSD Values
-  auto output_cloud = std::make_shared<pcl::PointCloud<PointXYZRGBNormalRSD>>();
+  auto output_cloud = pcl::make_shared<pcl::PointCloud<PointXYZRGBNormalRSD>>();
   output_cloud->points.resize(input_cloud->size());
 
   // Create a KdTree for efficient neighbor searches
-  auto tree = std::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
+  auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
   tree->setInputCloud(input_cloud);
 
   // Step 1: Compute normal vectors and curvature values for all points
-  pcl::PointCloud<pcl::Normal>::Ptr cloud_normals(new pcl::PointCloud<pcl::Normal>);
+  auto cloud_normals = pcl::make_shared<pcl::PointCloud<pcl::Normal>>();
   cloud_normals->points.resize(input_cloud->size());
 
   // Process: For each point p in the cloud
@@ -57,7 +57,7 @@ estimateNormalsCurvatureAndRSD(
     distances.resize(used_k);
 
     // Extract neighborhood points
-    pcl::PointCloud<pcl::PointXYZRGB>::Ptr neighborhood(new pcl::PointCloud<pcl::PointXYZRGB>);
+    auto neighborhood = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
     pcl::copyPointCloud(*input_cloud, indices, *neighborhood);
 
     // Perform Principal Component Analysis (PCA) on this neighborhood
@@ -155,7 +155,7 @@ estimateNormalsCurvatureAndRSD(
   rsd.setSearchMethod(tree);
   rsd.setRadiusSearch(rsd_radius);
 
-  pcl::PointCloud<pcl::PrincipalRadiiRSD>::Ptr rsd_features(new pcl::PointCloud<pcl::PrincipalRadiiRSD>);
+  auto rsd_features = pcl::make_shared<pcl::PointCloud<pcl::PrincipalRadiiRSD>>();
   rsd.compute(*rsd_features);
 
   // Step 3: Combine all data in the output cloud

@@ -452,7 +452,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     }
 
     // Convert ROS PointCloud2 to PCL PointCloud
-    pcl::PointCloud<pcl::PointXYZRGB>::Ptr pcl_cloud(new pcl::PointCloud<pcl::PointXYZRGB>);
+    auto pcl_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
     pcl::fromROSMsg(*cloud_msg, *pcl_cloud);
 
     // Create transformation matrix from transform_stamped
@@ -460,7 +460,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     transform_eigen = tf2::transformToEigen(transform_stamped);
 
     // Transform the PCL cloud
-    pcl::PointCloud<pcl::PointXYZRGB>::Ptr transformed_cloud(new pcl::PointCloud<pcl::PointXYZRGB>);
+    auto transformed_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
     pcl::transformPointCloud(*pcl_cloud, *transformed_cloud, transform_eigen);
 
     if (enable_cropping) {
@@ -473,7 +473,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
       crop_box.setMin(Eigen::Vector4f(crop_min_x, crop_min_y, crop_min_z, 1.0));
       crop_box.setMax(Eigen::Vector4f(crop_max_x, crop_max_y, crop_max_z, 1.0));
 
-      pcl::PointCloud<pcl::PointXYZRGB>::Ptr cropped_cloud(new pcl::PointCloud<pcl::PointXYZRGB>);
+      auto cropped_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
       crop_box.filter(*cropped_cloud);
 
       transformed_cloud = cropped_cloud;
@@ -483,7 +483,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     }
 
     // Convert back to ROS PointCloud2
-    sensor_msgs::msg::PointCloud2::SharedPtr cloud_out(new sensor_msgs::msg::PointCloud2);
+    auto cloud_out = std::make_shared<sensor_msgs::msg::PointCloud2>();
     pcl::toROSMsg(*transformed_cloud, *cloud_out);
 
     // Update the frame_id and timestamp of the transformed cloud
@@ -499,7 +499,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     const sensor_msgs::msg::PointCloud2::SharedPtr& cloud_msg) {
     RCLCPP_INFO(this->get_logger(), "Converting PointCloud2 to PCL PointCloud");
 
-    auto pcl_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+    auto pcl_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
 
     try {
         if (!cloud_msg) {
@@ -670,7 +670,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     // Attempt to fit multiple primitive shapes using RANSAC
     // Box fitting
     {
-      auto seg = std::make_shared<pcl::SACSegmentation<pcl::PointXYZRGB>>();
+      auto seg = pcl::make_shared<pcl::SACSegmentation<pcl::PointXYZRGB>>();
       seg->setOptimizeCoefficients(true);
       seg->setModelType(pcl::SACMODEL_PARALLEL_PLANE);
       seg->setMethodType(pcl::SAC_RANSAC);
@@ -679,14 +679,14 @@ class GetPlanningSceneServer : public rclcpp::Node {
 
       FitResult box_fit;
       box_fit.shape_type = "box";
-      box_fit.coefficients = std::make_shared<pcl::ModelCoefficients>();
-      box_fit.inliers = std::make_shared<pcl::PointIndices>();
+      box_fit.coefficients = pcl::make_shared<pcl::ModelCoefficients>();
+      box_fit.inliers = pcl::make_shared<pcl::PointIndices>();
 
       seg->setInputCloud(cluster);
       seg->segment(*(box_fit.inliers), *(box_fit.coefficients));
 
       if (box_fit.inliers->indices.size() > 0) {
-        auto box_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+        auto box_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
         pcl::copyPointCloud(*cluster, box_fit.inliers->indices, *box_cloud);
         box_fit.fitness_score = static_cast<double>(box_fit.inliers->indices.size()) / cluster->size();
         fit_results.push_back(box_fit);
@@ -695,7 +695,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
 
     // Cylinder fitting
     {
-      auto seg = std::make_shared<pcl::SACSegmentationFromNormals<pcl::PointXYZRGB, pcl::Normal>>();
+      auto seg = pcl::make_shared<pcl::SACSegmentationFromNormals<pcl::PointXYZRGB, pcl::Normal>>();
       seg->setOptimizeCoefficients(true);
       seg->setModelType(pcl::SACMODEL_CYLINDER);
       seg->setMethodType(pcl::SAC_RANSAC);
@@ -704,9 +704,9 @@ class GetPlanningSceneServer : public rclcpp::Node {
       seg->setRadiusLimits(shape_fitting_min_radius, shape_fitting_max_radius);
       seg->setNormalDistanceWeight(shape_fitting_normal_distance_weight);
 
-      auto ne = std::make_shared<pcl::NormalEstimation<pcl::PointXYZRGB, pcl::Normal>>();
-      auto cloud_normals = std::make_shared<pcl::PointCloud<pcl::Normal>>();
-      auto tree = std::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
+      auto ne = pcl::make_shared<pcl::NormalEstimation<pcl::PointXYZRGB, pcl::Normal>>();
+      auto cloud_normals = pcl::make_shared<pcl::PointCloud<pcl::Normal>>();
+      auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
       ne->setSearchMethod(tree);
       ne->setInputCloud(cluster);
       ne->setRadiusSearch(shape_fitting_normal_search_radius);
@@ -717,8 +717,8 @@ class GetPlanningSceneServer : public rclcpp::Node {
 
       FitResult cylinder_fit;
       cylinder_fit.shape_type = "cylinder";
-      cylinder_fit.coefficients = std::make_shared<pcl::ModelCoefficients>();
-      cylinder_fit.inliers = std::make_shared<pcl::PointIndices>();
+      cylinder_fit.coefficients = pcl::make_shared<pcl::ModelCoefficients>();
+      cylinder_fit.inliers = pcl::make_shared<pcl::PointIndices>();
 
       seg->segment(*(cylinder_fit.inliers), *(cylinder_fit.coefficients));
 
@@ -1085,7 +1085,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     size_t masked = 0;
 
     // 1. Crop to the workspace
-    auto cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+    auto cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
     for (const auto& p : input->points) {
       if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
       if (ur_mtc::pointNearLinks(p.x, p.y, p.z, mask_centers, mask_r)) { ++masked; continue; }
@@ -1109,7 +1109,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     seg.setMaxIterations(300);
     seg.setDistanceThreshold(0.008);
     seg.setInputCloud(cloud);
-    pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
+    auto inliers = pcl::make_shared<pcl::PointIndices>();
     pcl::ModelCoefficients coeff;
     seg.segment(*inliers, coeff);
 
@@ -1135,7 +1135,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
       RCLCPP_INFO(this->get_logger(), "[simple] no table visible — measuring heights from z=%.3f", plane_z);
     }
 
-    auto objects_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+    auto objects_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
     for (size_t i = 0; i < cloud->size(); ++i) {
       if (is_plane[i]) continue;
       if (cloud->points[i].z < plane_z + 0.008) continue;  // table edge / ground noise
@@ -1145,7 +1145,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
 
     // Flying pixels at depth discontinuities would corrupt object height and top-face selection.
     {
-      auto filtered = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+      auto filtered = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
       pcl::StatisticalOutlierRemoval<pcl::PointXYZRGB> sor;
       sor.setInputCloud(objects_cloud);
       sor.setMeanK(15);
@@ -1157,7 +1157,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
     }
 
     // 3. Euclidean clustering
-    pcl::search::KdTree<pcl::PointXYZRGB>::Ptr tree(new pcl::search::KdTree<pcl::PointXYZRGB>);
+    auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
     tree->setInputCloud(objects_cloud);
     std::vector<pcl::PointIndices> cluster_indices;
     pcl::EuclideanClusterExtraction<pcl::PointXYZRGB> ec;
@@ -1254,11 +1254,11 @@ class GetPlanningSceneServer : public rclcpp::Node {
 
       // Refine a cylinder with a PCL RANSAC cylinder fit (upright axis) when it is well supported
       if (is_cylinder) {
-        auto cl = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+        auto cl = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
         for (int i : ci.indices) cl->push_back(objects_cloud->points[i]);
-        auto normals = std::make_shared<pcl::PointCloud<pcl::Normal>>();
+        auto normals = pcl::make_shared<pcl::PointCloud<pcl::Normal>>();
         pcl::NormalEstimation<pcl::PointXYZRGB, pcl::Normal> ne;
-        pcl::search::KdTree<pcl::PointXYZRGB>::Ptr ntree(new pcl::search::KdTree<pcl::PointXYZRGB>);
+        auto ntree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
         ne.setSearchMethod(ntree);
         ne.setInputCloud(cl);
         ne.setRadiusSearch(0.02);

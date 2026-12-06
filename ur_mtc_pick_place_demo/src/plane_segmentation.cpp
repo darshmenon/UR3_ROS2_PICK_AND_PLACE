@@ -40,7 +40,7 @@ namespace {
 pcl::PointCloud<pcl::PointXYZRGB>::Ptr extractPointCloud(
     const pcl::PointCloud<pcl::PointXYZRGB>::Ptr& input_cloud,
     const pcl::PointIndices::Ptr& indices) {
-  auto output_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+  auto output_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
   pcl::ExtractIndices<pcl::PointXYZRGB> extract;
   extract.setInputCloud(input_cloud);
   extract.setIndices(indices);
@@ -83,8 +83,8 @@ bool fitFallbackPlane(
     double angle_tolerance,
     pcl::ModelCoefficients::Ptr& best_plane_model) {
   pcl::SACSegmentation<pcl::PointXYZRGB> seg;
-  pcl::ModelCoefficients::Ptr coefficients(new pcl::ModelCoefficients);
-  pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
+  auto coefficients = pcl::make_shared<pcl::ModelCoefficients>();
+  auto inliers = pcl::make_shared<pcl::PointIndices>();
   seg.setOptimizeCoefficients(true);
   seg.setModelType(pcl::SACMODEL_PLANE);
   seg.setMethodType(pcl::SAC_RANSAC);
@@ -141,18 +141,18 @@ segmentPlaneAndObjects(
   LOG_INFO("Starting plane segmentation. Input cloud size: " << input_cloud->size() << " points");
 
   // Initialize return values
-  auto support_plane_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
-  auto objects_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
-  auto best_plane_model = std::make_shared<pcl::ModelCoefficients>();
+  auto support_plane_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+  auto objects_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+  auto best_plane_model = pcl::make_shared<pcl::ModelCoefficients>();
 
   // Remove NaN and Inf points
-  auto cloud_filtered = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+  auto cloud_filtered = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
   std::vector<int> indices;
   pcl::removeNaNFromPointCloud(*input_cloud, *cloud_filtered, indices);
   LOG_INFO("Removed NaN points. Filtered cloud size: " << cloud_filtered->size() << " points");
 
   // Additional check for remaining invalid points
-  auto cleaned_cloud = std::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+  auto cleaned_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
   cleaned_cloud->points.reserve(cloud_filtered->points.size());
   for (const auto& point : cloud_filtered->points) {
     if (pcl::isFinite(point)) {
@@ -179,9 +179,9 @@ segmentPlaneAndObjects(
   // 1. Estimate surface normals
   LOG_INFO("Starting surface normal estimation");
   // A normal is a vector perpendicular to the surface at a given point
-  pcl::PointCloud<pcl::Normal>::Ptr cloud_normals(new pcl::PointCloud<pcl::Normal>);
+  auto cloud_normals = pcl::make_shared<pcl::PointCloud<pcl::Normal>>();
   pcl::NormalEstimation<pcl::PointXYZRGB, pcl::Normal> ne;
-  pcl::search::KdTree<pcl::PointXYZRGB>::Ptr tree(new pcl::search::KdTree<pcl::PointXYZRGB>());
+  auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
   ne.setInputCloud(cleaned_cloud);
   ne.setSearchMethod(tree);
   // Use k-nearest neighbors for normal estimation
@@ -192,7 +192,7 @@ segmentPlaneAndObjects(
   // 2. Identify potential support surfaces
   // Use the computed surface normals to find approximately horizontal surfaces
   LOG_INFO("Identifying potential horizontal support surfaces (e.g., tables, shelves)");
-  pcl::PointIndices::Ptr horizontal_indices(new pcl::PointIndices);
+  auto horizontal_indices = pcl::make_shared<pcl::PointIndices>();
   for (size_t i = 0; i < cloud_normals->size(); ++i) {
     if (std::abs(cloud_normals->points[i].normal_z) > angle_tolerance) {
       horizontal_indices->indices.push_back(i);
@@ -200,7 +200,7 @@ segmentPlaneAndObjects(
   }
   LOG_INFO("Found " << horizontal_indices->indices.size() << " points likely belonging to horizontal surfaces");
 
-  pcl::PointCloud<pcl::PointXYZRGB>::Ptr horizontal_cloud(new pcl::PointCloud<pcl::PointXYZRGB>);
+  auto horizontal_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
   if (!horizontal_indices->indices.empty()) {
     horizontal_cloud = extractPointCloud(cleaned_cloud, horizontal_indices);
     LOG_INFO("Extracted horizontal cloud with " << horizontal_cloud->size() << " points");
@@ -208,7 +208,7 @@ segmentPlaneAndObjects(
 
   // 3. Perform Euclidean clustering on these points to get support surface candidate clusters
   LOG_INFO("Starting Euclidean clustering");
-  pcl::search::KdTree<pcl::PointXYZRGB>::Ptr cluster_tree(new pcl::search::KdTree<pcl::PointXYZRGB>);
+  auto cluster_tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZRGB>>();
   cluster_tree->setInputCloud(horizontal_cloud);
 
   std::vector<pcl::PointIndices> cluster_indices;
@@ -239,8 +239,8 @@ segmentPlaneAndObjects(
 
     // Use RANSAC to fit a plane model
     pcl::SACSegmentation<pcl::PointXYZRGB> seg;
-    pcl::ModelCoefficients::Ptr coefficients(new pcl::ModelCoefficients);
-    pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
+    auto coefficients = pcl::make_shared<pcl::ModelCoefficients>();
+    auto inliers = pcl::make_shared<pcl::PointIndices>();
     seg.setOptimizeCoefficients(true);
     seg.setModelType(pcl::SACMODEL_PLANE);
     seg.setMethodType(pcl::SAC_RANSAC);
