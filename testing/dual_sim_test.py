@@ -521,16 +521,30 @@ def main():
         # No stand: the bottle is 14 cm tall and the left hand grips it 11 cm up, which keeps the left wrist_1 joint 2.4 cm above the
         # work table (gripped low it sat inside the table and the elbow stalled). A bottle on a stand tipped over by itself in sim.
         tz, bx, by, body_mid, cap_mid = 0.04, 0.25, -0.15, 0.11, 0.155   # table top in the dual-arm frame (table top is world 1.055 m)
-        r_left = np.column_stack([[0, 0, -1], [1, 0, 0], [0, -1, 0]])    # approach along -y, jaws close along world x
+        # Left grip: approach along -y, jaws close along world x. Rolled 180 deg about the approach axis and tilted 20 deg down: the
+        # plain roll-0 side approach is out of reach for the left UR3 (static IK scan: 1.5-1.7 rad orientation error at every standoff,
+        # the hand then stalled 50-74 mm off the bottle). Roll 180 + tilt 20 solves to ~2 mm and 0.00 rad. Jaws still close along x,
+        # so they still clamp the vertical bottle from the sides.
+        def _rx(a):
+            c, s = math.cos(a), math.sin(a)
+            return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+        r_left = _rx(math.radians(20.0)) @ np.column_stack([[0, 0, -1], [1, 0, 0], [0, -1, 0]]) @ np.diag([-1.0, -1.0, 1.0])
         r_cap = np.column_stack([[0, -1, 0], [-1, 0, 0], [0, 0, -1]])    # top-down, jaws close along world x, wrist_3 near +0.7 (room to twist)
 
+        def left_tool(gx, gy, gz, standoff):
+            """tool0 pose that puts the left pads at the grip point (gx, gy, gz), backed off `standoff` along +y."""
+            return pin.SE3(r_left, np.array([gx, gy + standoff, gz]) - pad * r_left[:, 2])
+
         def hands(standoff, cap_up):
-            return (pin.SE3(r_left, np.array([bx, by + pad + standoff, tz + body_mid])),
+            return (left_tool(bx, by, tz + body_mid, standoff),
                     pin.SE3(r_cap, np.array([bx, by, tz + cap_mid + pad + cap_up])))
 
         q_cur, el, er = reach_poses(dual, q0, *hands(0.10, 0.05), iterations=800, q_ref=q0, posture_gain=0.3)
         if el > 5e-3 or er > 5e-3:      # a cold solve here lands in a folded branch: start from a pose that solves cleanly
-            q_base, _, _ = reach_poses(dual, q0, pin.SE3(r_left, np.array([0.25, -0.12 + pad + 0.10, 0.11])),
+            # seed from the old roll-0 left orientation (position reachable, orientation not): it lands the arm in the branch from which
+            # the rolled grip solves (static scan: seeding with the rolled pose itself stays at a 0.6 residual)
+            r_seed = np.column_stack([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
+            q_base, _, _ = reach_poses(dual, q0, pin.SE3(r_seed, np.array([0.25, -0.12 + pad + 0.10, 0.11])),
                                        pin.SE3(r_cap, np.array([0.25, -0.12, 0.07 + 0.095 + pad + 0.05])), iterations=800, q_ref=q0, posture_gain=0.3)
             q_cur, el, er = reach_poses(dual, q_base, *hands(0.10, 0.05), iterations=800, q_ref=q0, posture_gain=0.3)
         print(f"bottle hover pose residual {el:.1e}, {er:.1e}", flush=True)
@@ -603,9 +617,21 @@ def main():
             if turned is not None and turned >= 0.9 * need:
                 print(f"bottle: cap turned {turned:.2f} rad in {cycle} cycles -> PASS", flush=True)
                 return 0
+            # Open, lift the hand clear of the cap, turn back (servo_go re-solves to the original wrist angle), come down, close.
+            # Turning back with the fingers still around the cap dragged it back: run 3 went 4.05 -> 2.51 rad and then never moved again.
+            def log_state(tag):
+                w = measured_q()[col]
+                print(f"      cycle {cycle} {tag}: cap {cap_angle()}, right wrist_3 {w:+.2f} rad, right hand z {tool_pose('right').translation[2]:.3f}", flush=True)
+            log_state("after twist")
             close_grippers(node, position=0.0, sides=("right",))       # open
-            go_to(q_cur, f"cycle {cycle}: turn back")
+            time.sleep(1.0)
+            log_state("opened")
+            servo_go(0.0, 0.04, f"cycle {cycle}: lift and turn back", rounds=1)
+            log_state("lifted, turned back")
+            servo_go(0.0, 0.0, f"cycle {cycle}: descend onto the cap", rounds=1)
             close_grippers(node, sides=("right",))
+            time.sleep(1.0)
+            log_state("regripped")
         a = cap_angle()
         print(f"bottle: cap turned {None if a is None else round(abs(a - a0), 2)} of {need:.2f} rad -> FAIL", flush=True)
         return 1

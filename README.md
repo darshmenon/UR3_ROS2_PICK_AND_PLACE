@@ -414,46 +414,45 @@ The arm picks each box off the belt and drops it on the bin of its colour (`pyth
 
 ![alt text](assets/dual_arm_rviz.png)
 
-Two independent UR3+gripper arms (`left_`/`right_` prefixed) on one shared world frame, one Gazebo model, one `controller_manager`.
+Two UR3 arms (`left_`/`right_`) in one Gazebo model.
 
 ```bash
-ros2 launch ur_gazebo dual_ur.gazebo.launch.py            # GUI
-ros2 launch ur_gazebo dual_ur.gazebo.launch.py use_gazebo_gui:=false gripper:=robotiq_2f_85
+ros2 launch ur_gazebo dual_ur.gazebo.launch.py
+ros2 launch ur_gazebo dual_mtc_pick_place.launch.py
+ros2 launch ur_bt_planner dual_mtc_retry.launch.py
+ros2 launch ur_sorting_demo dual_sorting_demo.launch.py
 ```
 
-Args: `gripper` (all 4 grippers), `table_height`, `left_y`/`right_y` (base offsets, default ±0.45 m), `world_file`, `use_move_group`, `use_rviz`, `use_dual_cameras` (per-arm D435, off by default).
+MoveIt groups: `left_arm`, `right_arm`, `left_gripper`, `right_gripper`, `both_arms`.
 
-MoveIt groups: `left_arm`, `right_arm`, `left_gripper`, `right_gripper` and `both_arms`; `move_group` and RViz start by default.
+| Coordinated carry | Handover | Bottle opening |
+|:---:|:---:|:---:|
+| <img src="assets/gifs/dual_arm_carry.gif" alt="Both arms carrying one object" width="300"> | <img src="assets/gifs/dual_arm_handover.gif" alt="Left arm hands a bar to the right arm" width="300"> | <img src="assets/gifs/dual_arm_bottle.gif" alt="One arm holds a bottle while the other twists the cap" width="300"> |
+| 12 joints solved together | 26 cm bar, 18 cm up, 4 degrees of tilt | 6.11 of 6.28 rad, sim cap has no threads |
 
-**Independent per-arm pipelines** (namespaced `left`/`right`, fallback planning scene — no live perception dependency yet):
+### Coordinated carry
 
-```bash
-ros2 launch ur_gazebo dual_mtc_pick_place.launch.py     # two mtc_node instances
-ros2 launch ur_bt_planner dual_mtc_retry.launch.py      # + BT auto-retry per arm
-ros2 launch ur_sorting_demo dual_sorting_demo.launch.py # workspace-split sorting
-```
-
-**Whole-body coordination** (`ur_dual_coordination`): both hands hold one object and all 12 joints are solved together. Priorities: keep the hands' relative pose and the arms apart, move the object to its target, stay near a comfortable posture. Joints at their limits are frozen.
+`ur_dual_coordination` solves all 12 joints together while both hands hold one object.
 
 ```bash
-ros2 launch ur_dual_coordination dual_coordination.launch.py               # with the dual-arm sim running
-ros2 service call /dual/grasp std_srvs/srv/Trigger {}                      # freeze the hands' relative pose
+ros2 launch ur_dual_coordination dual_coordination.launch.py   # with the dual-arm sim running
+ros2 service call /dual/grasp std_srvs/srv/Trigger {}
 ros2 topic pub --once /dual/object_target geometry_msgs/msg/PoseStamped \
   "{header: {frame_id: world}, pose: {position: {x: 0.2, y: 0.0, z: 0.31}, orientation: {w: 1.0}}}"
 ros2 service call /dual/release std_srvs/srv/Trigger {}
 ```
 
-<p align="center"><img src="assets/gifs/dual_arm_carry.gif" width="480"></p>
+### Pick by name and handover
 
-Bottle opening (work in progress): the left hand holds the bottle, the right hand grips the cap and twists it in regrasp cycles. The arms reach their poses and the bottle stands, but the grip and twist have not completed yet.
+An overhead depth camera finds the named object. The grip depends on its shape:
 
-<p align="center"><img src="assets/dual_arm_bottle_wip.png" width="480"></p>
+| Object | Grip |
+|---|---|
+| 21 cm or longer | Two hands, either side of the middle |
+| Shorter | One hand at the middle |
+| Wider than 7.5 cm or flatter than 2.5 cm | Refused |
 
-```bash
-python3 testing/dual_sim_test.py --gripper onrobot_rg2 --bottle --turns 1.0   # headless sim, set --domain for an isolated ROS_DOMAIN_ID
-```
-
-Note: the object/place/bin/handover poses in the per-arm pipelines are placeholders from the single-arm demo and are not yet confirmed reachable.
+In the handover the left arm lifts, the right arm takes hold, then the left lets go. The two-hand pick straight off the table is not reliable yet.
 
 ---
 
