@@ -41,7 +41,7 @@ import message_filters
 from ur_perception.image_convert import NumpyBridge as CvBridge, CvBridgeError
 
 from sensor_msgs.msg import Image, CameraInfo
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from geometry_msgs.msg import Pose, PoseStamped, TransformStamped
 from std_msgs.msg import Header
 from shape_msgs.msg import SolidPrimitive
 from moveit_msgs.msg import PlanningScene, CollisionObject
@@ -576,7 +576,14 @@ class ObjectDetectorNode(Node):
                 primitive.dimensions = [height_m, radius_m]
 
             co.primitives.append(primitive)
-            co.primitive_poses.append(pose_base.pose)
+            # The depth sample sits on the object's visible top face, so that z is the top, not the
+            # centre. Drop it by half the height or the shape floats above the table.
+            centre = Pose()
+            centre.position.x = pose_base.pose.position.x
+            centre.position.y = pose_base.pose.position.y
+            centre.position.z = pose_base.pose.position.z - 0.5 * height_m
+            centre.orientation = pose_base.pose.orientation
+            co.primitive_poses.append(centre)
 
             scene_msg.world.collision_objects.append(co)
 

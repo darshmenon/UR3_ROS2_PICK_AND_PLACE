@@ -2,7 +2,8 @@ object_detector_node:
   ros__parameters:
     use_yolo: false
     confidence_threshold: 0.5
-    publish_planning_scene: true
+    # false: the PCL planning-scene server is authoritative; this node would add a duplicate, less accurate copy
+    publish_planning_scene: false
     min_depth_m: 0.05
     max_depth_m: 1.5
     # Gazebo depth is float metres. For a real RealSense D435 set depth_scale: 0.001

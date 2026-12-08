@@ -64,7 +64,7 @@ def generate_launch_description() -> LaunchDescription:
 
     publish_scene_arg = DeclareLaunchArgument(
         'publish_planning_scene',
-        default_value='true',
+        default_value='false',
         description='Publish detected objects as MoveIt collision objects. Turn off when the '
                     'arm picks them with MotionExecutor: the object then collides with the '
                     'fingers and every lift plan is rejected.',
