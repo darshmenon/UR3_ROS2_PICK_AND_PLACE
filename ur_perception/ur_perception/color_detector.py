@@ -29,11 +29,13 @@ _COLOR_RANGES: Dict[str, List[tuple]] = {
     'blue': [
         (np.array([94,  80,  50], dtype=np.uint8), np.array([126, 255, 255], dtype=np.uint8)),
     ],
+    # Hue bands must not overlap: an orange object rendering at hue 20 matched both orange and yellow (orange 10-24,
+    # yellow 25-35; Gazebo orange is ~15-20, yellow ~26-28).
     'yellow': [
-        (np.array([20,  100, 100], dtype=np.uint8), np.array([35,  255, 255], dtype=np.uint8)),
+        (np.array([25,  100, 100], dtype=np.uint8), np.array([35,  255, 255], dtype=np.uint8)),
     ],
     'orange': [
-        (np.array([10,  100, 100], dtype=np.uint8), np.array([20,  255, 255], dtype=np.uint8)),
+        (np.array([10,  100, 100], dtype=np.uint8), np.array([24,  255, 255], dtype=np.uint8)),
     ],
 }
 

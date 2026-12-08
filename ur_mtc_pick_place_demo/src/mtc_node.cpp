@@ -2152,6 +2152,12 @@ mtc::Task MTCTaskNode::createTask()
           mtc::TrajectoryExecutionInfo().set__controller_names(controller_names));
       final_fallbacks->add(std::move(stage));
     }
+    {
+      // Parking the arm out of the camera's view is a courtesy, not part of the pick and place. When every route is
+      // blocked (a tall box just placed can block them all), stay where the retreat ended so the task still succeeds.
+      auto stay = std::make_unique<mtc::stages::ModifyPlanningScene>("final pose skipped (stay)");
+      final_fallbacks->add(std::move(stay));
+    }
     task.add(std::move(final_fallbacks));
     RCLCPP_INFO(this->get_logger(), "Added final move to '%s' after the place", arm_final_pose.c_str());
   }

@@ -142,7 +142,7 @@ mtc_node:
     # Motion planning (critical IK parameters)
     approach_object_min_dist: 0.05
     approach_object_max_dist: 0.3
-    lift_object_min_dist: 0.10
+    lift_object_min_dist: 0.05   # a tall box far from the base only lifts ~5 cm in a straight line; 5 cm still clears the table
     lift_object_max_dist: 0.25
 
     # Timeout parameters
