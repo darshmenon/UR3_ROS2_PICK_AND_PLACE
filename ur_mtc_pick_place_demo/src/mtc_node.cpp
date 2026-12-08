@@ -318,6 +318,7 @@ private:
   void updateObjectParameters(const moveit_msgs::msg::CollisionObject& collision_object);
 
   bool waitForMoveGroupServices(double timeout_sec);
+  std::vector<std::string> listKnownObjectNames(int attempts = 4, double per_try_sec = 3.0);
   bool isSupportSurfaceSane(const moveit_msgs::msg::CollisionObject& support,
                             double support_min_z, double support_max_xy_area) const;
   void installFallbackSupportAndTarget(moveit::planning_interface::PlanningSceneInterface& psi);
@@ -460,6 +461,10 @@ declare_parameter("grasp_frame_transform",
   declare_parameter("place_pose_max_ik_solutions", 10, "Maximum number of IK solutions for place pose generation");
 
   // Cartesian planner parameters
+  declare_parameter("joint_max_velocity_scaling", 0.1,
+                    "Velocity scaling for joint-space moves (transit, move to pick/place, final pose). MTC's own default is 0.1, "
+                    "which makes every long arm sweep 10x slower than the controller allows");
+  declare_parameter("joint_max_acceleration_scaling", 0.1, "Acceleration scaling for joint-space moves");
   declare_parameter("cartesian_max_velocity_scaling", 1.0, "Max velocity scaling factor for Cartesian planner");
   declare_parameter("cartesian_max_acceleration_scaling", 1.0, "Max acceleration scaling factor for Cartesian planner");
   declare_parameter("cartesian_step_size", 0.00025, "Step size for Cartesian planner");
@@ -589,6 +594,33 @@ void MTCTaskNode::updateObjectParameters(const moveit_msgs::msg::CollisionObject
   }
 }
 
+// Names of the collision objects move_group knows. PlanningSceneInterface::getKnownObjectNames() has no timeout: a
+// request sent while DDS discovery is still settling (right after a restart) is lost, never re-sent, and the call
+// waits forever. Use a private helper node with a timeout, and send a fresh request on each retry.
+std::vector<std::string> MTCTaskNode::listKnownObjectNames(int attempts, double per_try_sec)
+{
+  auto helper = rclcpp::Node::make_shared("mtc_scene_names_" + std::to_string(this->now().nanoseconds()));
+  auto client = helper->create_client<moveit_msgs::srv::GetPlanningScene>("/get_planning_scene");
+  for (int i = 1; i <= attempts; ++i) {
+    if (!client->wait_for_service(std::chrono::seconds(2))) {
+      RCLCPP_WARN(this->get_logger(), "/get_planning_scene not available (attempt %d/%d)", i, attempts);
+      continue;
+    }
+    auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
+    request->components.components = moveit_msgs::msg::PlanningSceneComponents::WORLD_OBJECT_NAMES;
+    auto future = client->async_send_request(request);
+    if (rclcpp::spin_until_future_complete(helper, future, std::chrono::duration<double>(per_try_sec)) ==
+        rclcpp::FutureReturnCode::SUCCESS) {
+      std::vector<std::string> names;
+      for (const auto& object : future.get()->scene.world.collision_objects) names.push_back(object.id);
+      return names;
+    }
+    RCLCPP_WARN(this->get_logger(), "/get_planning_scene gave no reply in %.1fs (attempt %d/%d), retrying",
+                per_try_sec, i, attempts);
+  }
+  throw std::runtime_error("move_group did not answer /get_planning_scene; is it running on this ROS_DOMAIN_ID?");
+}
+
 bool MTCTaskNode::waitForMoveGroupServices(double timeout_sec)
 {
   auto get_client = this->create_client<moveit_msgs::srv::GetPlanningScene>("/get_planning_scene");
@@ -652,7 +684,7 @@ void MTCTaskNode::installFallbackSupportAndTarget(
   auto support_dims = this->get_parameter("fallback_support_dimensions").as_double_array();
   auto support_pose = this->get_parameter("fallback_support_pose").as_double_array();
 
-  std::vector<std::string> remove_ids = psi.getKnownObjectNames();
+  std::vector<std::string> remove_ids = listKnownObjectNames();
   for (const auto& collision_object : scene_world_.collision_objects) {
     if (std::find(remove_ids.begin(), remove_ids.end(), collision_object.id) == remove_ids.end()) {
       remove_ids.push_back(collision_object.id);
@@ -789,7 +821,7 @@ void MTCTaskNode::setupPlanningScene()
 
   moveit::planning_interface::PlanningSceneInterface psi;
 
-  auto stale_object_ids = psi.getKnownObjectNames();
+  auto stale_object_ids = listKnownObjectNames();
   if (!stale_object_ids.empty()) {
     RCLCPP_INFO(this->get_logger(), "Clearing %zu stale collision object(s) from a previous run",
                 stale_object_ids.size());
@@ -1356,9 +1388,15 @@ mtc::Task MTCTaskNode::createTask()
 
   // Create planners for different types of motion
   // OMPL planner (generic — approach/retreat may still fall back to this)
+  const double joint_vel_scale = this->get_parameter("joint_max_velocity_scaling").as_double();
+  const double joint_acc_scale = this->get_parameter("joint_max_acceleration_scaling").as_double();
   auto ompl_planner_arm = std::make_shared<mtc::solvers::PipelinePlanner>(
     this->shared_from_this(),
     "ompl");
+  ompl_planner_arm->setMaxVelocityScalingFactor(joint_vel_scale);
+  ompl_planner_arm->setMaxAccelerationScalingFactor(joint_acc_scale);
+  RCLCPP_INFO(this->get_logger(), "Joint-space moves at velocity x%.2f, acceleration x%.2f", joint_vel_scale,
+              joint_acc_scale);
   RCLCPP_INFO(this->get_logger(), "OMPL planner created for the arm group");
 
   // Narrow-passage transit planner for Connect stages. Prefer a concrete
@@ -1369,11 +1407,15 @@ mtc::Task MTCTaskNode::createTask()
     this->shared_from_this(),
     "ompl");
   ompl_planner_transit->setPlannerId(transit_planner_id);
+  ompl_planner_transit->setMaxVelocityScalingFactor(joint_vel_scale);
+  ompl_planner_transit->setMaxAccelerationScalingFactor(joint_acc_scale);
   RCLCPP_INFO(this->get_logger(), "Transit OMPL planner_id='%s'", transit_planner_id.c_str());
 
   // JointInterpolation is a basic planner that is used for simple motions
   // It computes quickly but doesn't support complex motions.
   auto interpolation_planner = std::make_shared<mtc::solvers::JointInterpolationPlanner>();
+  interpolation_planner->setMaxVelocityScalingFactor(joint_vel_scale);
+  interpolation_planner->setMaxAccelerationScalingFactor(joint_acc_scale);
   RCLCPP_INFO(this->get_logger(), "Joint Interpolation planner created for the gripper group");
 
   // Cartesian planner
@@ -1429,6 +1471,8 @@ mtc::Task MTCTaskNode::createTask()
          { transit_planner_id, std::string("BiTRRTkConfigDefault"), std::string("LazyPRMstarkConfigDefault") }) {
       auto planner = std::make_shared<mtc::solvers::PipelinePlanner>(this->shared_from_this(), "ompl");
       planner->setPlannerId(planner_id);
+      planner->setMaxVelocityScalingFactor(joint_vel_scale);
+      planner->setMaxAccelerationScalingFactor(joint_acc_scale);
       auto connect = std::make_unique<mtc::stages::Connect>(
           name + " (" + planner_id + ")",
           mtc::stages::Connect::GroupPlannerVector{ { arm_group_name, planner } });

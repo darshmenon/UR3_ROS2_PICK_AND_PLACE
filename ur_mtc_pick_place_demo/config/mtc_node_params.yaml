@@ -3,6 +3,12 @@ mtc_node:
     # General parameters
     execute: true
     max_solutions: 5   # was 50: planning kept searching for 50 solutions (1-3 min) before picking the best
+    # A failed plan always runs to this limit (it was the 120 s default, so a bad plan cost two minutes).
+    planning_timeout: 45.0
+    # Joint-space moves (transit, move to pick/place, final pose) were left at MTC's default 0.1, ten times slower than
+    # the controller allows. 0.3 matches the Cartesian moves, which are known not to fling the object.
+    joint_max_velocity_scaling: 0.3
+    joint_max_acceleration_scaling: 0.3
 
     # Controller parameters
     controller_names:
