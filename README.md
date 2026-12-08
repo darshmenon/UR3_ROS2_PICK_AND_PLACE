@@ -12,6 +12,7 @@ UR3 + Robotiq 2-Finger Gripper on **ROS 2 Humble** + **Gazebo Harmonic**: URDF/r
 - [Installation](#installation)
 - [Standalone tools](#standalone-tools)
 - [MoveIt Task Constructor Setup](#moveit-task-constructor-setup)
+- [How the Planning Scene and MTC Work](#how-the-planning-scene-and-mtc-work)
 - [Launch Instructions](#launch-instructions)
 - [Supported Grippers](#supported-grippers)
 - [Move the Arm from CLI](#move-the-arm-from-cli)
@@ -163,6 +164,19 @@ Reproduce: `python3 testing/benchmark_mtc.py --grippers robotiq_2f_140 --objects
 
 ---
 
+## How the Planning Scene and MTC Work
+
+<img src="assets/architecture_planning_mtc.svg" alt="Planning scene server and MoveIt Task Constructor architecture" width="100%">
+
+1. **Perception** (`get_planning_scene_server`) turns the head depth camera's point cloud into collision objects: it crops to a region of interest, masks the arm, fits the table plane, clusters the objects and fits a box, cylinder or sphere to each. It also adds the mount table the arm stands on.
+2. **MTC** (`mtc_node`) asks the server for those objects and the target, adds them to the MoveIt planning scene, then builds one task: open gripper, move to pick, approach, grasp, lift, move to place, release, retreat, park the arm. It plans the whole task before moving.
+3. **MoveIt** (`move_group`) checks every motion against the planning scene and its collision matrix, and sends the joint trajectories to the arm and gripper controllers in Gazebo.
+4. **Choosing the target** is separate from perception: `label_target_node` turns a colour or YOLO label into `/vlm/target_pose`, and the server picks the point-cloud object nearest that pose.
+
+Server settings (crop box, mount table, floor, ROI cloud) are in `ur_mtc_pick_place_demo/config/get_planning_scene_server.yaml`; planning timeout and joint speed are in `mtc_node_params*.yaml`.
+
+---
+
 ## Launch Instructions
 
 ### Full MTC Pick-and-Place Demo
@@ -190,6 +204,46 @@ ros2 launch ur_mtc_pick_place_demo pick_place_demo.launch.py                    
 Wait for `You can start planning now!` in terminal 1 before starting 2 and 3.
 
 `get_planning_scene_server` turns the head depth cloud into MoveIt collision objects: crops to the workspace, masks the arm, RANSAC-fits the support plane and the object (box, cylinder or sphere), adds the mount table, and serves them via `/get_planning_scene_ur`. The cropped cloud is published on `/perception/roi_cloud` (add it in RViz as a PointCloud2); the crop box, mount table and floor are parameters in `ur_mtc_pick_place_demo/config/get_planning_scene_server.yaml`. Falls back to a known table+cylinder if perception fails or `force_fallback_scene:=true`.
+
+### Pick a Chosen Object (several objects on the table)
+
+Six objects on the table, one picked by colour. Each GIF is one run of the commands below with a different label.
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/gifs/mtc_gz_pick_green.gif" width="400"><br><sub><b>green</b>: green box</sub></td>
+    <td align="center"><img src="assets/gifs/mtc_gz_pick_blue.gif" width="400"><br><sub><b>blue</b>: blue box</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/gifs/mtc_gz_pick_yellow.gif" width="400"><br><sub><b>yellow</b>: yellow cylinder</sub></td>
+    <td align="center"><img src="assets/gifs/mtc_gz_pick_orange.gif" width="400"><br><sub><b>orange</b>: orange tall box</sub></td>
+  </tr>
+</table>
+
+Run each block in its own terminal (`source /opt/ros/humble/setup.bash && source install/setup.bash` first in every terminal).
+
+```bash
+# 1. Gazebo (window on) + MoveIt. Wait for "You can start planning now!"
+export ROS_DOMAIN_ID=77
+ros2 launch ur_gazebo ur.gazebo.launch.py world_file:=colored_two_objects.world use_rviz:=false gripper:=onrobot_rg2
+```
+
+```bash
+# 2. Colour detector, planning scene server, label to target bridge (wait about 20 s afterwards)
+export ROS_DOMAIN_ID=77
+ros2 launch ur_perception perception.launch.py use_sim_time:=true &
+ros2 launch ur_mtc_pick_place_demo get_planning_scene_server.launch.py &
+ros2 run ur_perception label_target_node.py
+```
+
+```bash
+# 3. Choose the object (green, blue, yellow or orange) and run one pick and place
+export ROS_DOMAIN_ID=77
+ros2 topic pub --once /target/select std_msgs/msg/String "{data: green}"
+ros2 launch ur_mtc_pick_place_demo pick_place_demo.launch.py gripper:=onrobot_rg2
+```
+
+`red` matches two objects (a cylinder and a ball), so use a colour that is unique. Planning time varies (about 10 s to a couple of minutes, the planners are randomised); execution takes about 20 s. `Task executed successfully` in terminal 3 means it worked.
 
 ### Full Simulation in Gazebo
 

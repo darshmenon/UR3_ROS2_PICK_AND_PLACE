@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1345 700" width="1345" height="700" font-family="Helvetica, Arial, sans-serif">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#374151"/></marker>
+<marker id="ao" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+<style>
+.title{font-size:24px;font-weight:700;fill:#111827}
+.hd{font-size:17px;font-weight:700;fill:#ffffff}
+.sub{font-size:12.5px;fill:#ffffff;fill-opacity:.9;font-family:Menlo,Consolas,monospace}
+.tx{font-size:15px;fill:#1f2937}
+.dim{font-size:13.5px;fill:#6b7280}
+.mono{font-size:12.5px;fill:#374151;font-family:Menlo,Consolas,monospace}
+.num{font-size:15px;font-weight:700}
+.flow{stroke:#374151;stroke-width:2.2;fill:none;marker-end:url(#ar)}
+.opt{stroke:#7c3aed;stroke-width:2;fill:none;stroke-dasharray:6 5;marker-end:url(#ao)}
+</style></defs>
+<rect width="1345" height="700" fill="#ffffff"/>
+<text x="672.5" y="40" text-anchor="middle" class="title">Planning scene server and MoveIt Task Constructor</text>
+<rect x="30" y="80" width="250" height="320" rx="12" fill="#f3f4f6" stroke="#4b5563" stroke-width="1.6"/>
+<path d="M30,126 L30,92 Q30,80 42,80 L268,80 Q280,80 280,92 L280,126 Z" fill="#4b5563"/>
+<text x="46" y="101" class="hd">Gazebo</text>
+<text x="46" y="118" class="sub">simulation</text>
+<text x="46" y="160" class="tx">Head depth camera</text>
+<text x="46" y="189" class="tx">UR3 arm + gripper</text>
+<text x="46" y="218" class="tx">Table and mount table</text>
+<text x="46" y="247" class="tx">Objects to pick</text>
+<rect x="375" y="80" width="250" height="320" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+<path d="M375,126 L375,92 Q375,80 387,80 L613,80 Q625,80 625,92 L625,126 Z" fill="#2563eb"/>
+<text x="391" y="101" class="hd">get_planning_scene_server</text>
+<text x="391" y="118" class="sub">point cloud to objects</text>
+<text x="391" y="160" class="num" fill="#2563eb">1</text>
+<text x="413" y="160" class="tx">Crop to region of interest</text>
+<text x="391" y="189" class="num" fill="#2563eb">2</text>
+<text x="413" y="189" class="tx">Mask the arm</text>
+<text x="391" y="218" class="num" fill="#2563eb">3</text>
+<text x="413" y="218" class="tx">Fit the table plane (RANSAC)</text>
+<text x="391" y="247" class="num" fill="#2563eb">4</text>
+<text x="413" y="247" class="tx">Cluster the objects</text>
+<text x="391" y="276" class="num" fill="#2563eb">5</text>
+<text x="413" y="276" class="tx">Fit box, cylinder or sphere</text>
+<text x="391" y="305" class="num" fill="#2563eb">6</text>
+<text x="413" y="305" class="tx">Add the mount table</text>
+<rect x="720" y="80" width="250" height="320" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+<path d="M720,126 L720,92 Q720,80 732,80 L958,80 Q970,80 970,92 L970,126 Z" fill="#d97706"/>
+<text x="736" y="101" class="hd">mtc_node</text>
+<text x="736" y="118" class="sub">MoveIt Task Constructor</text>
+<text x="736" y="160" class="num" fill="#d97706">1</text>
+<text x="758" y="160" class="tx">Ask the server for objects</text>
+<text x="736" y="189" class="num" fill="#d97706">2</text>
+<text x="758" y="189" class="tx">Add them to the scene</text>
+<text x="736" y="218" class="num" fill="#d97706">3</text>
+<text x="758" y="218" class="tx">Build one task:</text>
+<text x="770" y="247" class="dim">open gripper, move to pick,</text>
+<text x="770" y="276" class="dim">approach, grasp, lift,</text>
+<text x="770" y="305" class="dim">move to place, release,</text>
+<text x="770" y="334" class="dim">retreat, park the arm</text>
+<text x="736" y="363" class="num" fill="#d97706">4</text>
+<text x="758" y="363" class="tx">Plan, then execute</text>
+<rect x="1065" y="80" width="250" height="320" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+<path d="M1065,126 L1065,92 Q1065,80 1077,80 L1303,80 Q1315,80 1315,92 L1315,126 Z" fill="#16a34a"/>
+<text x="1081" y="101" class="hd">move_group</text>
+<text x="1081" y="118" class="sub">MoveIt 2</text>
+<text x="1081" y="160" class="tx">Planning scene</text>
+<text x="1081" y="189" class="tx">Collision matrix</text>
+<text x="1081" y="218" class="tx">OMPL + Cartesian planners</text>
+<text x="1081" y="247" class="tx">Collision checking</text>
+<text x="1081" y="276" class="tx">Runs the trajectories</text>
+<path d="M286,240 L369,240" class="flow"/>
+<text x="327.5" y="228" text-anchor="middle" class="mono">PointCloud2</text>
+<path d="M631,240 L714,240" class="flow"/>
+<text x="672.5" y="218" text-anchor="middle" class="mono">objects</text>
+<text x="672.5" y="232" text-anchor="middle" class="mono">+ target</text>
+<path d="M976,240 L1059,240" class="flow"/>
+<text x="1017.5" y="218" text-anchor="middle" class="mono">scene</text>
+<text x="1017.5" y="232" text-anchor="middle" class="mono">+ plans</text>
+<rect x="375" y="452" width="250" height="96" rx="12" fill="#faf5ff" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="6 5"/>
+<text x="391" y="480" class="tx" font-weight="700">label_target_node</text>
+<text x="391" y="500" class="dim">optional: colour, YOLO or VLM</text>
+<text x="391" y="520" class="dim">chooses WHICH object to pick</text>
+<path d="M500.0,448 L500.0,406" class="opt"/>
+<text x="512.0" y="434" class="mono" fill="#7c3aed">/vlm/target_pose</text>
+<path d="M1190,406 L1190,596 L155,596 L155,408" class="flow"/>
+<text x="900" y="586" text-anchor="middle" class="mono">joint trajectories to the arm and gripper controllers</text>
+<line x1="30" y1="638" x2="1315" y2="638" stroke="#e5e7eb" stroke-width="1.5"/>
+<text x="672.5" y="666" text-anchor="middle" class="dim">Perception decides what is on the table.  MTC decides how to pick it.  move_group checks every motion against the planning scene.</text>
+<text x="672.5" y="686" text-anchor="middle" class="mono">serves /get_planning_scene_ur   publishes /perception/roi_cloud</text>
+</svg>
