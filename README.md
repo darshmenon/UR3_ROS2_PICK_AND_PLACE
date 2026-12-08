@@ -155,7 +155,7 @@ RViz view of one MTC pick and place per object shape (OnRobot RG2). The table, t
   </tr>
   <tr>
     <td align="center"><img src="assets/gifs/mtc_rviz_pick_tall_box.gif" width="400"><br><sub><b>Tall box</b>, 4 x 4 x 9 cm</sub></td>
-    <td></td>
+    <td align="center"><img src="assets/gifs/mtc_rviz_pick_ball.gif" width="400"><br><sub><b>Ball</b>, 6 cm diameter</sub></td>
   </tr>
 </table>
 
@@ -179,7 +179,17 @@ USE_GAZEBO_GUI=false bash ur_mtc_pick_place_demo/scripts/robot.sh   # headless
 
 That script just runs three launches in order (sim+MoveIt → planning scene server → pick/place task). Success looks like `Task executed successfully`. Occasional execute `-3` is RRTConnect random-seed variance, not a bug — rerun, or use the [MTC retry wrapper](#mtc-retry-wrapper) for automatic retry.
 
-`get_planning_scene_server` turns the head depth cloud into MoveIt collision objects: crops to the workspace, RANSAC-fits the support plane and object, and serves them via `/get_planning_scene_ur`. Falls back to a known table+cylinder if perception fails or `force_fallback_scene:=true`.
+Or run the three launches yourself, one terminal each (`export ROS_DOMAIN_ID=77` and `source install/setup.bash` in all of them):
+
+```bash
+ros2 launch ur_gazebo full_demo.launch.py brain:=none world:=colored_blocks.world   # 1. Gazebo + MoveIt + RViz
+ros2 launch ur_mtc_pick_place_demo get_planning_scene_server.launch.py             # 2. point cloud -> collision objects
+ros2 launch ur_mtc_pick_place_demo pick_place_demo.launch.py                       # 3. one MTC pick and place
+```
+
+Wait for `You can start planning now!` in terminal 1 before starting 2 and 3.
+
+`get_planning_scene_server` turns the head depth cloud into MoveIt collision objects: crops to the workspace, masks the arm, RANSAC-fits the support plane and the object (box, cylinder or sphere), adds the mount table, and serves them via `/get_planning_scene_ur`. The cropped cloud is published on `/perception/roi_cloud` (add it in RViz as a PointCloud2); the crop box, mount table and floor are parameters in `ur_mtc_pick_place_demo/config/get_planning_scene_server.yaml`. Falls back to a known table+cylinder if perception fails or `force_fallback_scene:=true`.
 
 ### Full Simulation in Gazebo
 

@@ -2114,6 +2114,34 @@ mtc::Task MTCTaskNode::createTask()
           mtc::TrajectoryExecutionInfo().set__controller_names(controller_names));
       final_fallbacks->add(std::move(stage));
     }
+    if (!arm_transit_clear_pose.empty()) {
+      // The direct joint-space line from the low retreat pose to the folded pose can sweep through the table or the
+      // object just placed (a 6 cm ball did, one run in three). Route through the known-clear transit_clear pose
+      // instead: plan the first leg with OMPL, then the short joint-space leg from there.
+      auto via = std::make_unique<mtc::SerialContainer>("final pose via transit_clear");
+      via->properties().configureInitFrom(mtc::Stage::PARENT);
+      {
+        auto stage = std::make_unique<mtc::stages::MoveTo>("final via (ompl)", ompl_planner_transit);
+        stage->setGroup(arm_group_name);
+        stage->setGoal(arm_transit_clear_pose);
+        stage->setTimeout(15.0);
+        stage->properties().set(
+            "trajectory_execution_info",
+            mtc::TrajectoryExecutionInfo().set__controller_names(controller_names));
+        via->add(std::move(stage));
+      }
+      {
+        auto stage = std::make_unique<mtc::stages::MoveTo>("final via to pose (joint interp)", interpolation_planner);
+        stage->setGroup(arm_group_name);
+        stage->setGoal(arm_final_pose);
+        stage->setTimeout(10.0);
+        stage->properties().set(
+            "trajectory_execution_info",
+            mtc::TrajectoryExecutionInfo().set__controller_names(controller_names));
+        via->add(std::move(stage));
+      }
+      final_fallbacks->add(std::move(via));
+    }
     {
       auto stage = std::make_unique<mtc::stages::MoveTo>("final pose (ompl)", ompl_planner_transit);
       stage->setGroup(arm_group_name);
