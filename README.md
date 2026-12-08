@@ -146,6 +146,19 @@ To run several setups side by side, or on a machine with other ROS 2 systems, se
 
 <sub>MTC plans the whole pick and place before moving; the long planning pause is cut from these GIFs.</sub>
 
+RViz view of one MTC pick and place per object shape (OnRobot RG2). The table, the mount table and the detected object are collision objects built from the point cloud, and the task tree shows the grasp candidates.
+
+<table>
+  <tr>
+    <td align="center"><img src="assets/gifs/mtc_rviz_pick_box.gif" width="400"><br><sub><b>Box</b>, 5 cm</sub></td>
+    <td align="center"><img src="assets/gifs/mtc_rviz_pick_cylinder.gif" width="400"><br><sub><b>Cylinder</b>, 5 cm diameter, 8 cm tall</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/gifs/mtc_rviz_pick_tall_box.gif" width="400"><br><sub><b>Tall box</b>, 4 x 4 x 9 cm</sub></td>
+    <td></td>
+  </tr>
+</table>
+
 Reproduce: `python3 testing/benchmark_mtc.py --grippers robotiq_2f_140 --objects cylinder_5cm --trials 10 --attempts 2 --record-dir <dir>`
 
 ---
