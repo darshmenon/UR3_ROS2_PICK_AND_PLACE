@@ -60,6 +60,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
+#include <moveit_msgs/msg/planning_scene.hpp>
 
 class GetPlanningSceneServer : public rclcpp::Node {
  public:
@@ -68,6 +70,24 @@ class GetPlanningSceneServer : public rclcpp::Node {
     declareParameters();
     createSubscribers();
     createService();
+    scene_pub = this->create_publisher<moveit_msgs::msg::PlanningScene>("/planning_scene", 10);
+    const double live_hz = this->get_parameter("live_scene_hz").as_double();
+    if (live_hz > 0.0) {
+      // Keeps the MoveIt scene (and rviz) in sync with the camera. Leave off while MTC is holding an object:
+      // a refresh would re-add the picked object as a world obstacle.
+      scene_timer = this->create_wall_timer(
+          std::chrono::duration<double>(1.0 / live_hz), [this]() {
+            // handleService blocks waiting for camera data; on this single-threaded executor that would
+            // starve the very subscriptions that deliver it, so only refresh once data has arrived.
+            if (!latest_point_cloud || !latest_rgb_image) return;
+            auto req = std::make_shared<ur_interfaces::srv::GetPlanningScene::Request>();
+            req->target_shape = this->get_parameter("live_scene_shape").as_string();
+            req->target_dimensions = this->get_parameter("live_scene_dimensions").as_double_array();
+            auto res = std::make_shared<ur_interfaces::srv::GetPlanningScene::Response>();
+            handleService(req, res);
+          });
+      RCLCPP_INFO(this->get_logger(), "Live scene refresh at %.2f Hz", live_hz);
+    }
     tf_buffer_ = std::make_unique<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
   }
@@ -162,7 +182,9 @@ class GetPlanningSceneServer : public rclcpp::Node {
   std::string output_directory;
   std::string debug_pcd_filename;
 
-  // Subscribers
+  // Subscribers. Their own callback group so a service/timer that waits for the
+  // first frame cannot block the callbacks that deliver it.
+  rclcpp::CallbackGroup::SharedPtr sensor_cb_group_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr point_cloud_sub;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr rgb_image_sub;
   // Optional VLM target (vlm_grounding_node): the detected object nearest to this pose is chosen as the target.
@@ -174,6 +196,9 @@ class GetPlanningSceneServer : public rclcpp::Node {
 
   // Service
   rclcpp::Service<ur_interfaces::srv::GetPlanningScene>::SharedPtr service;
+  rclcpp::Publisher<moveit_msgs::msg::PlanningScene>::SharedPtr scene_pub;
+  rclcpp::TimerBase::SharedPtr scene_timer;
+  std::set<std::string> published_ids;
 
   // Latest data storage
   sensor_msgs::msg::PointCloud2::SharedPtr latest_point_cloud;
@@ -227,6 +252,13 @@ class GetPlanningSceneServer : public rclcpp::Node {
     // Declare parameters for creating the support surface
     declare_parameter("support_surface_name", "support_surface", "Name of the support surface collision object");
     declare_parameter("min_surface_thickness", 0.02, "Minimum thickness for the support surface (in meters)");
+    declare_parameter("publish_scene", true, "Apply every successful result to the MoveIt planning scene so rviz shows the detected table, objects and floor");
+    declare_parameter("live_scene_hz", 0.0, "If > 0, re-run detection at this rate and keep the planning scene updated (needs a restart to change; keep 0 while picking)");
+    declare_parameter("live_scene_shape", "box", "target_shape used by the live refresh");
+    declare_parameter("live_scene_dimensions", std::vector<double>{0.05, 0.05, 0.05}, "target_dimensions used by the live refresh (the detector needs a non-empty size)");
+    declare_parameter("add_floor", true, "Add a large thin 'floor' collision box so the arm cannot plan below the table or into the ground");
+    declare_parameter("floor_z", -1.015, "Z of the floor top face in target_frame (m); Gazebo base_link sits 1.015 m above the ground");
+    declare_parameter("floor_size", 3.0, "Side length (m) of the square floor collision box");
     declare_parameter("support_min_z", 0.015,
                      "Reject fitted support whose top face z is below this (filters mount_table at z≈0)");
 
@@ -381,18 +413,24 @@ class GetPlanningSceneServer : public rclcpp::Node {
     // Use BEST_EFFORT QoS to match Gazebo sensor publisher
     auto sensor_qos = rclcpp::QoS(rclcpp::KeepLast(10)).best_effort();
 
+    sensor_cb_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions sensor_opts;
+    sensor_opts.callback_group = sensor_cb_group_;
+
     // Create subscriber for point cloud data
     point_cloud_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
       point_cloud_topic,
       sensor_qos,
-      std::bind(&GetPlanningSceneServer::pointCloudCallback, this, std::placeholders::_1)
+      std::bind(&GetPlanningSceneServer::pointCloudCallback, this, std::placeholders::_1),
+      sensor_opts
     );
 
     // Create subscriber for RGB image data
     rgb_image_sub = this->create_subscription<sensor_msgs::msg::Image>(
       rgb_image_topic,
       sensor_qos,
-      std::bind(&GetPlanningSceneServer::rgbImageCallback, this, std::placeholders::_1)
+      std::bind(&GetPlanningSceneServer::rgbImageCallback, this, std::placeholders::_1),
+      sensor_opts
     );
 
     vlm_target_sub = this->create_subscription<geometry_msgs::msg::PoseStamped>(
@@ -1354,7 +1392,9 @@ class GetPlanningSceneServer : public rclcpp::Node {
     if (!this->get_parameter("simple_detect_enabled").as_bool() || !response) return false;
     if (require_no_target && !response->target_object_id.empty()) return false;
     if (!latest_point_cloud || !latest_rgb_image) return false;
-    if (request->target_shape.empty() || request->target_dimensions.empty()) return false;
+    // Dimensions only pick which object is the target. The live refresh has a shape and no size,
+    // and still needs every cluster turned into a collision object.
+    if (request->target_shape.empty()) return false;
 
     RCLCPP_INFO(this->get_logger(), "Running PCL object detector");
     auto transformed = transformPointCloud(latest_point_cloud, target_frame);
@@ -1420,6 +1460,28 @@ class GetPlanningSceneServer : public rclcpp::Node {
                   plane_found ? "detected table plane" : "assumed ground", plane_z);
     }
 
+    if (this->get_parameter("add_floor").as_bool()) {
+      // Added after target selection so it can never be picked as a target or matched by the VLM pose.
+      constexpr double floor_thickness = 0.02;
+      const double floor_z = this->get_parameter("floor_z").as_double();
+      const double floor_size = this->get_parameter("floor_size").as_double();
+      moveit_msgs::msg::CollisionObject floor;
+      floor.header.frame_id = target_frame;
+      floor.id = "floor";
+      shape_msgs::msg::SolidPrimitive fbox;
+      fbox.type = shape_msgs::msg::SolidPrimitive::BOX;
+      fbox.dimensions = {floor_size, floor_size, floor_thickness};
+      geometry_msgs::msg::Pose fpose;
+      fpose.position.x = 0.35;
+      fpose.position.y = 0.0;
+      fpose.position.z = floor_z - 0.5 * floor_thickness;  // top face at floor_z
+      fpose.orientation.w = 1.0;
+      floor.primitives.push_back(fbox);
+      floor.primitive_poses.push_back(fpose);
+      floor.operation = moveit_msgs::msg::CollisionObject::ADD;
+      kept.push_back(floor);
+    }
+
     response->scene_world.collision_objects = kept;
     response->target_object_id = target_id;
     response->full_cloud = *latest_point_cloud;
@@ -1434,16 +1496,54 @@ class GetPlanningSceneServer : public rclcpp::Node {
    *                               Main Method                                       *
    *                                                                                 *
    **********************************************************************************/
+  // Pushes the detected objects into the MoveIt scene and removes ones that disappeared since the last call.
+  void publishScene(const ur_interfaces::srv::GetPlanningScene::Response& response) {
+    if (!response.success || !this->get_parameter("publish_scene").as_bool()) return;
+    moveit_msgs::msg::PlanningScene diff;
+    diff.is_diff = true;
+    std::set<std::string> now_ids;
+    for (auto obj : response.scene_world.collision_objects) {
+      obj.header.stamp = this->now();
+      obj.operation = moveit_msgs::msg::CollisionObject::ADD;
+      now_ids.insert(obj.id);
+      diff.world.collision_objects.push_back(obj);
+    }
+    for (const auto& id : published_ids) {
+      if (now_ids.count(id)) continue;
+      moveit_msgs::msg::CollisionObject rm;
+      rm.id = id;
+      rm.header.frame_id = target_frame;
+      rm.operation = moveit_msgs::msg::CollisionObject::REMOVE;
+      diff.world.collision_objects.push_back(rm);
+    }
+    published_ids = now_ids;
+    scene_pub->publish(diff);
+  }
+
   void handleService(
+      const std::shared_ptr<ur_interfaces::srv::GetPlanningScene::Request> request,
+      std::shared_ptr<ur_interfaces::srv::GetPlanningScene::Response> response) {
+    handleServiceCore(request, response);
+    publishScene(*response);
+  }
+
+  void handleServiceCore(
       const std::shared_ptr<ur_interfaces::srv::GetPlanningScene::Request> request,
       std::shared_ptr<ur_interfaces::srv::GetPlanningScene::Response> response) {
     // PCL detector first (accurate heights and works for boxes, cylinders and with no table); the RSD
     // pipeline below only runs when it finds nothing.
+    const bool scene_only = request->target_dimensions.empty();
     if (this->get_parameter("prefer_simple_detector").as_bool()) {
       try {
         if (detectObjects(request, response, false)) return;
       } catch (const std::exception& e) {
         RCLCPP_ERROR(this->get_logger(), "PCL detector failed: %s", e.what());
+      }
+      // The RSD pipeline rejects an empty size and, with no frame yet, sleeps up to 10s in this
+      // callback. A live refresh has no size, so stop here.
+      if (scene_only) {
+        response->success = false;
+        return;
       }
       *response = ur_interfaces::srv::GetPlanningScene::Response();
     }

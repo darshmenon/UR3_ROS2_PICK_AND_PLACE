@@ -22,6 +22,18 @@ get_planning_scene_server:
     crop_max_z: 0.60
 
     # Drop cloud points near robot link frames (TF) so the arm is not clustered as an object
+    # Floor collision box (top face at floor_z in target_frame). Gazebo base_link is 1.015 m above the ground;
+    # set floor_z to the real floor height for a physical robot.
+    # Push each result into the MoveIt scene so rviz shows the table, objects and floor.
+    publish_scene: true
+    # > 0 keeps the scene refreshed from the camera at this rate. Keep 0.0 while MTC is picking.
+    live_scene_hz: 1.0
+    live_scene_shape: "box"
+    live_scene_dimensions: [0.05, 0.05, 0.05]
+    add_floor: true
+    floor_z: -1.015
+    floor_size: 3.0
+
     enable_robot_mask: true
     robot_mask_radius: 0.12
 
