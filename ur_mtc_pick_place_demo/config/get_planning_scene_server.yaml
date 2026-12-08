@@ -27,10 +27,29 @@ get_planning_scene_server:
     # Push each result into the MoveIt scene so rviz shows the table, objects and floor.
     publish_scene: true
     # > 0 keeps the scene refreshed from the camera at this rate. Keep 0.0 while MTC is picking.
-    live_scene_hz: 1.0
+    live_scene_hz: 0.0
     live_scene_shape: "box"
     live_scene_dimensions: [0.05, 0.05, 0.05]
-    add_floor: true
+    # support_extend_to_floor makes the table a solid block down to the floor; off here because the sim table is a bare 4 cm slab.
+    # The table box is widened to this extent [xmin, xmax, ymin, ymax] in base_link
+    # (the camera sees only part of the table). ymin stops 2 cm short of the camera mast base (torso_link box,
+    # y -0.35 to -0.25) so the table block never touches the robot. Edit or remove for a different table.
+    support_extend_to_floor: false
+    support_bounds: [0.10, 0.60, -0.23, 0.25]
+    # The slab the robot is bolted to (Gazebo mount_table model: 1.5 x 0.8 x 0.03, four 1 m legs). The pick table
+    # is a thin slab resting on it. Top is 3.5 cm below the base plane so the robot's own mast link, which sits
+    # slightly below it, does not start in collision. Set add_mount_table: false for a different setup.
+    # Older RSD pipeline, run when the PCL detector finds nothing. It has no robot mask, so it turns the arm
+    # (or an object held in the gripper) into phantom cylinders and boxes. Off: report "nothing found" instead.
+    enable_rsd_fallback: false
+    add_mount_table: true
+    mount_table_size: [1.5, 0.8, 0.03]
+    mount_table_top_z: -0.035
+    mount_table_xy: [0.0, 0.0]
+    mount_table_legs: false
+    mount_leg_xy: [0.68, 0.38]
+    mount_leg_radius: 0.02
+    add_floor: false
     floor_z: -1.015
     floor_size: 3.0
 
@@ -58,7 +77,7 @@ get_planning_scene_server:
     support_surface_name: "support_surface"
     # Must be thick enough for stable FCL contacts. Sub-mm wafers give
     # inconsistent plan-vs-execute collision results on the same path.
-    min_surface_thickness: 0.02
+    min_surface_thickness: 0.04
     # Was 0.015 to reject mount_table (the same "flatten pick table geometry"
     # rationale as crop_min_z above) — the correct support surface is now
     # legitimately at z≈0, so this must allow that through.

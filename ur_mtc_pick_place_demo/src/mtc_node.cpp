@@ -561,6 +561,11 @@ void MTCTaskNode::updateObjectParameters(const moveit_msgs::msg::CollisionObject
         collision_object.primitives[0].dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT],
         collision_object.primitives[0].dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_RADIUS]
       };
+    } else if (collision_object.primitives[0].type == shape_msgs::msg::SolidPrimitive::SPHERE) {
+      // A ball is grasped like an upright cylinder of height 2r and radius r.
+      object_type = "cylinder";
+      const double r = collision_object.primitives[0].dimensions[shape_msgs::msg::SolidPrimitive::SPHERE_RADIUS];
+      dimensions = {2.0 * r, r};
     } else if (collision_object.primitives[0].type == shape_msgs::msg::SolidPrimitive::BOX) {
       object_type = "box";
       dimensions = {

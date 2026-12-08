@@ -71,6 +71,22 @@ class GetPlanningSceneServer : public rclcpp::Node {
     createSubscribers();
     createService();
     scene_pub = this->create_publisher<moveit_msgs::msg::PlanningScene>("/planning_scene", 10);
+    // The region of interest the detector actually sees (crop box + robot mask applied); add it in RViz as a
+    // PointCloud2 display. The box itself is the crop_* parameters, which can be changed while running.
+    roi_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("/perception/roi_cloud", 1);
+    // Track what the gripper is holding so the live refresh never re-adds a picked object as an obstacle.
+    scene_sub = this->create_subscription<moveit_msgs::msg::PlanningScene>(
+        "/monitored_planning_scene", 10, [this](moveit_msgs::msg::PlanningScene::ConstSharedPtr msg) {
+          std::lock_guard<std::mutex> lock(attached_mutex);
+          if (!msg->robot_state.is_diff) attached_ids.clear();
+          for (const auto& aco : msg->robot_state.attached_collision_objects) {
+            if (aco.object.operation == moveit_msgs::msg::CollisionObject::REMOVE) {
+              attached_ids.erase(aco.object.id);
+            } else {
+              attached_ids.insert(aco.object.id);
+            }
+          }
+        });
     const double live_hz = this->get_parameter("live_scene_hz").as_double();
     if (live_hz > 0.0) {
       // Keeps the MoveIt scene (and rviz) in sync with the camera. Leave off while MTC is holding an object:
@@ -80,6 +96,10 @@ class GetPlanningSceneServer : public rclcpp::Node {
             // handleService blocks waiting for camera data; on this single-threaded executor that would
             // starve the very subscriptions that deliver it, so only refresh once data has arrived.
             if (!latest_point_cloud || !latest_rgb_image) return;
+            {
+              std::lock_guard<std::mutex> lock(attached_mutex);
+              if (!attached_ids.empty()) return;  // an object is in the gripper: leave the scene alone
+            }
             auto req = std::make_shared<ur_interfaces::srv::GetPlanningScene::Request>();
             req->target_shape = this->get_parameter("live_scene_shape").as_string();
             req->target_dimensions = this->get_parameter("live_scene_dimensions").as_double_array();
@@ -197,8 +217,12 @@ class GetPlanningSceneServer : public rclcpp::Node {
   // Service
   rclcpp::Service<ur_interfaces::srv::GetPlanningScene>::SharedPtr service;
   rclcpp::Publisher<moveit_msgs::msg::PlanningScene>::SharedPtr scene_pub;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr roi_cloud_pub;
   rclcpp::TimerBase::SharedPtr scene_timer;
   std::set<std::string> published_ids;
+  rclcpp::Subscription<moveit_msgs::msg::PlanningScene>::SharedPtr scene_sub;
+  std::set<std::string> attached_ids;
+  std::mutex attached_mutex;
 
   // Latest data storage
   sensor_msgs::msg::PointCloud2::SharedPtr latest_point_cloud;
@@ -256,6 +280,16 @@ class GetPlanningSceneServer : public rclcpp::Node {
     declare_parameter("live_scene_hz", 0.0, "If > 0, re-run detection at this rate and keep the planning scene updated (needs a restart to change; keep 0 while picking)");
     declare_parameter("live_scene_shape", "box", "target_shape used by the live refresh");
     declare_parameter("live_scene_dimensions", std::vector<double>{0.05, 0.05, 0.05}, "target_dimensions used by the live refresh (the detector needs a non-empty size)");
+    declare_parameter("support_extend_to_floor", false, "Make the detected table a solid block from its top down to the floor");
+    declare_parameter("support_bounds", std::vector<double>{}, "Optional table extent [xmin, xmax, ymin, ymax] in target_frame; the support box is widened to cover it (the camera sees only part of the table)");
+    declare_parameter("enable_rsd_fallback", false, "Run the older RSD pipeline when the PCL detector finds nothing. It has no robot mask and turns arm links into phantom objects");
+    declare_parameter("add_mount_table", true, "Add the slab (and legs) the robot is bolted to, matching the Gazebo mount_table model");
+    declare_parameter("mount_table_size", std::vector<double>{1.5, 0.8, 0.03}, "Mount table slab size [x, y, z] (m)");
+    declare_parameter("mount_table_top_z", -0.035, "Z of the slab top in target_frame. A little under 0 so the robot's own base/mast links, which sit slightly below the base plane, do not start in collision");
+    declare_parameter("mount_table_xy", std::vector<double>{0.0, 0.0}, "Slab centre [x, y] in target_frame");
+    declare_parameter("mount_table_legs", false, "Add four legs from the slab down to the floor");
+    declare_parameter("mount_leg_xy", std::vector<double>{0.68, 0.38}, "Leg offsets [dx, dy] from the slab centre (mirrored to all four corners)");
+    declare_parameter("mount_leg_radius", 0.02, "Leg radius (m)");
     declare_parameter("add_floor", true, "Add a large thin 'floor' collision box so the arm cannot plan below the table or into the ground");
     declare_parameter("floor_z", -1.015, "Z of the floor top face in target_frame (m); Gazebo base_link sits 1.015 m above the ground");
     declare_parameter("floor_size", 3.0, "Side length (m) of the square floor collision box");
@@ -276,6 +310,11 @@ class GetPlanningSceneServer : public rclcpp::Node {
     declare_parameter("simple_min_object_height", 0.015, "Shortest object accepted by the fallback detector (m)");
     declare_parameter("enable_robot_mask", true,
                       "Drop cloud points within robot_mask_radius of any robot link frame known to TF (arm seen by the camera)");
+    declare_parameter("robot_mask_chain",
+                      std::vector<std::string>{"base_link_inertia", "shoulder_link", "upper_arm_link", "forearm_link",
+                                               "wrist_1_link", "wrist_2_link", "wrist_3_link", "tool0"},
+                      "Arm link frames in order; the robot mask also covers the segments between them");
+    declare_parameter("robot_mask_step", 0.05, "Spacing (m) of the extra mask points along each arm segment");
     declare_parameter("robot_mask_radius", 0.12, "Radius (m) around each robot link frame whose points are dropped");
 
     // Declare parameters for normal, curvature, and RSD estimation
@@ -867,6 +906,8 @@ class GetPlanningSceneServer : public rclcpp::Node {
         half = 0.5 * std::max(dims[0], dims[1]);
       } else if (o.primitives[0].type == shape_msgs::msg::SolidPrimitive::CYLINDER && dims.size() >= 2) {
         half = dims[1];
+      } else if (o.primitives[0].type == shape_msgs::msg::SolidPrimitive::SPHERE && !dims.empty()) {
+        half = dims[0];
       }
       const double centre = std::hypot(p.x - pose.pose.position.x, p.y - pose.pose.position.y);
       const double gap = std::max(0.0, centre - half);
@@ -901,8 +942,11 @@ class GetPlanningSceneServer : public rclcpp::Node {
       double dimension_score = 0.0;
 
       // Compare shape types
+      const bool is_sphere_prim = primitive.type == shape_msgs::msg::SolidPrimitive::SPHERE;
+      // MTC plans a sphere as an upright cylinder, so a "cylinder" request may also pick a ball.
       if ((target_shape == "cylinder" && primitive.type == shape_msgs::msg::SolidPrimitive::CYLINDER) ||
-          (target_shape == "box" && primitive.type == shape_msgs::msg::SolidPrimitive::BOX)) {
+          (target_shape == "box" && primitive.type == shape_msgs::msg::SolidPrimitive::BOX) ||
+          ((target_shape == "sphere" || target_shape == "cylinder") && is_sphere_prim)) {
         shape_score = 1.0;
       } else {
         continue; // Skip to next object if shape doesn't match
@@ -911,6 +955,14 @@ class GetPlanningSceneServer : public rclcpp::Node {
       // Compare dimensions
       std::vector<double> object_dimensions;
       switch (primitive.type) {
+        case shape_msgs::msg::SolidPrimitive::SPHERE:
+          if (target_shape == "cylinder") {
+            object_dimensions = {2.0 * primitive.dimensions[primitive.SPHERE_RADIUS],
+                                 primitive.dimensions[primitive.SPHERE_RADIUS]};
+          } else {
+            object_dimensions = {primitive.dimensions[primitive.SPHERE_RADIUS]};
+          }
+          break;
         case shape_msgs::msg::SolidPrimitive::CYLINDER:
           object_dimensions = {primitive.dimensions[primitive.CYLINDER_HEIGHT],
                                primitive.dimensions[primitive.CYLINDER_RADIUS]};
@@ -1099,6 +1151,16 @@ class GetPlanningSceneServer : public rclcpp::Node {
     plane_z = ground_z;
     plane_found = false;
 
+    // The ROI is a live parameter set: `ros2 param set /get_planning_scene_server crop_max_x 0.7` takes effect
+    // on the next detection, no restart.
+    enable_cropping = this->get_parameter("enable_cropping").as_bool();
+    crop_min_x = this->get_parameter("crop_min_x").as_double();
+    crop_max_x = this->get_parameter("crop_max_x").as_double();
+    crop_min_y = this->get_parameter("crop_min_y").as_double();
+    crop_max_y = this->get_parameter("crop_max_y").as_double();
+    crop_min_z = this->get_parameter("crop_min_z").as_double();
+    crop_max_z = this->get_parameter("crop_max_z").as_double();
+
     // Robot self-mask: positions of link frames in target_frame (best effort; empty if TF is unavailable)
     std::vector<Eigen::Vector3d> mask_centers;
     const double mask_r = this->get_parameter("robot_mask_radius").as_double();
@@ -1117,6 +1179,31 @@ class GetPlanningSceneServer : public rclcpp::Node {
       } catch (const std::exception& e) {
         RCLCPP_WARN(this->get_logger(), "[simple] robot mask unavailable: %s", e.what());
       }
+      // Link frames sit at the joints, so a long link (the forearm is ~0.4 m) is not covered by a radius around
+      // its two end frames. Add points along each segment of the arm chain so the whole arm is masked.
+      const auto chain = this->get_parameter("robot_mask_chain").as_string_array();
+      const double step = std::max(0.02, this->get_parameter("robot_mask_step").as_double());
+      std::vector<Eigen::Vector3d> chain_pts;
+      for (const auto& name : chain) {
+        try {
+          auto tf = tf_buffer_->lookupTransform(target_frame, name, tf2::TimePointZero);
+          chain_pts.emplace_back(tf.transform.translation.x, tf.transform.translation.y,
+                                 tf.transform.translation.z);
+        } catch (const tf2::TransformException&) {
+        }
+      }
+      size_t added = 0;
+      for (size_t i = 1; i < chain_pts.size(); ++i) {
+        const Eigen::Vector3d a = chain_pts[i - 1], b = chain_pts[i];
+        const int n = static_cast<int>(std::floor((b - a).norm() / step));
+        for (int k = 1; k <= n; ++k) {
+          mask_centers.push_back(a + (b - a) * (static_cast<double>(k) / (n + 1)));
+          ++added;
+        }
+      }
+      if (added > 0)
+        RCLCPP_INFO(this->get_logger(), "[simple] robot mask: %zu extra points along %zu arm links", added,
+                    chain_pts.size());
       if (mask_centers.empty())
         RCLCPP_WARN(this->get_logger(), "[simple] robot mask enabled but no link frames in TF; skipping mask");
     }
@@ -1134,6 +1221,16 @@ class GetPlanningSceneServer : public rclcpp::Node {
     RCLCPP_INFO(this->get_logger(), "[simple] robot mask dropped %zu points (%zu link frames, r=%.2f m)",
                 masked, mask_centers.size(), mask_r);
     RCLCPP_INFO(this->get_logger(), "[simple] %zu points after crop", cloud->size());
+    if (roi_cloud_pub && roi_cloud_pub->get_subscription_count() > 0) {
+      cloud->width = static_cast<uint32_t>(cloud->size());
+      cloud->height = 1;
+      cloud->is_dense = false;
+      sensor_msgs::msg::PointCloud2 roi_msg;
+      pcl::toROSMsg(*cloud, roi_msg);
+      roi_msg.header.frame_id = target_frame;
+      roi_msg.header.stamp = this->now();
+      roi_cloud_pub->publish(roi_msg);
+    }
     if (cloud->size() < static_cast<size_t>(min_pts)) return result;
 
     // 2. Remove a large horizontal plane (table/ground). A plane only counts if it is wide, so the
@@ -1328,6 +1425,41 @@ class GetPlanningSceneServer : public rclcpp::Node {
         }
       }
 
+      // A ball also has a circular outline, so test it against a PCL RANSAC sphere before settling on a cylinder.
+      // Accept only a well-supported sphere that rests on the table and whose diameter matches the height.
+      bool is_sphere = false;
+      double sph_x = 0.0, sph_y = 0.0, sph_r = 0.0;
+      if (is_cylinder) {
+        auto sc = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+        for (int i : ci.indices) sc->push_back(objects_cloud->points[i]);
+        pcl::SACSegmentation<pcl::PointXYZRGB> sseg;
+        sseg.setOptimizeCoefficients(true);
+        sseg.setModelType(pcl::SACMODEL_SPHERE);
+        sseg.setMethodType(pcl::SAC_RANSAC);
+        sseg.setMaxIterations(500);
+        sseg.setDistanceThreshold(0.003);
+        sseg.setRadiusLimits(0.01, 0.1);
+        sseg.setInputCloud(sc);
+        pcl::PointIndices sin;
+        pcl::ModelCoefficients scoef;
+        sseg.segment(sin, scoef);
+        if (scoef.values.size() == 4 && !sc->empty()) {
+          const double ratio = static_cast<double>(sin.indices.size()) / sc->size();
+          const double R = scoef.values[3];
+          const bool sits_on_plane = std::abs(scoef.values[2] - (plane_z + R)) < 0.015;
+          const bool diameter_ok = std::abs(2.0 * R - height) < 0.3 * height;
+          RCLCPP_INFO(this->get_logger(),
+                      "[simple] RANSAC sphere test: r %.4f, inliers %.0f%%, on plane %d, diameter match %d",
+                      R, 100.0 * ratio, sits_on_plane, diameter_ok);
+          if (ratio > 0.6 && sits_on_plane && diameter_ok) {
+            is_sphere = true;
+            sph_x = scoef.values[0];
+            sph_y = scoef.values[1];
+            sph_r = R;
+          }
+        }
+      }
+
       moveit_msgs::msg::CollisionObject obj;
       obj.header.frame_id = target_frame;
       shape_msgs::msg::SolidPrimitive prim;
@@ -1335,7 +1467,16 @@ class GetPlanningSceneServer : public rclcpp::Node {
       pose.position.x = ox;
       pose.position.y = oy;
       pose.position.z = plane_z + 0.5 * height;
-      if (is_cylinder) {
+      if (is_sphere) {
+        prim.type = shape_msgs::msg::SolidPrimitive::SPHERE;
+        prim.dimensions.resize(1);
+        prim.dimensions[shape_msgs::msg::SolidPrimitive::SPHERE_RADIUS] = sph_r;
+        pose.position.x = sph_x;
+        pose.position.y = sph_y;
+        pose.position.z = plane_z + sph_r;
+        pose.orientation.w = 1.0;
+        obj.id = "sphere_" + std::to_string(idx);
+      } else if (is_cylinder) {
         prim.type = shape_msgs::msg::SolidPrimitive::CYLINDER;
         prim.dimensions.resize(2);
         prim.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT] = height;
@@ -1369,9 +1510,9 @@ class GetPlanningSceneServer : public rclcpp::Node {
       std::vector<double> xs, ys;
       shapes.reserve(result.size());
       for (const auto& obj : result) {
-        const bool cylinder = !obj.primitives.empty() &&
-            obj.primitives[0].type == shape_msgs::msg::SolidPrimitive::CYLINDER;
-        shapes.push_back(cylinder ? "cylinder" : "box");
+        const auto ptype = obj.primitives.empty() ? 0 : obj.primitives[0].type;
+        shapes.push_back(ptype == shape_msgs::msg::SolidPrimitive::SPHERE ? "sphere"
+                         : ptype == shape_msgs::msg::SolidPrimitive::CYLINDER ? "cylinder" : "box");
         xs.push_back(obj.primitive_poses[0].position.x);
         ys.push_back(obj.primitive_poses[0].position.y);
       }
@@ -1439,9 +1580,25 @@ class GetPlanningSceneServer : public rclcpp::Node {
       shape_msgs::msg::SolidPrimitive box;
       box.type = shape_msgs::msg::SolidPrimitive::BOX;
       geometry_msgs::msg::Pose pose;
+      double support_thickness = min_surface_thickness;
       if (plane_found) {
+        // The camera only sees part of the table top, so widen the box to the configured table bounds
+        // [xmin, xmax, ymin, ymax] when given.
+        const auto cfg = this->get_parameter("support_bounds").as_double_array();
+        if (cfg.size() == 4) {
+          plane_bounds[0] = std::min(plane_bounds[0], cfg[0]);
+          plane_bounds[1] = std::max(plane_bounds[1], cfg[1]);
+          plane_bounds[2] = std::min(plane_bounds[2], cfg[2]);
+          plane_bounds[3] = std::max(plane_bounds[3], cfg[3]);
+        }
+        // A table is a solid column to the floor, not a floating sheet: nothing can plan through it.
+        if (this->get_parameter("support_extend_to_floor").as_bool() &&
+            this->get_parameter("add_floor").as_bool()) {
+          const double floor_top = this->get_parameter("floor_z").as_double();
+          if (plane_z - floor_top > support_thickness) support_thickness = plane_z - floor_top;
+        }
         box.dimensions = { plane_bounds[1] - plane_bounds[0], plane_bounds[3] - plane_bounds[2],
-                           min_surface_thickness };
+                           support_thickness };
         pose.position.x = 0.5 * (plane_bounds[0] + plane_bounds[1]);
         pose.position.y = 0.5 * (plane_bounds[2] + plane_bounds[3]);
       } else {
@@ -1449,7 +1606,7 @@ class GetPlanningSceneServer : public rclcpp::Node {
         pose.position.x = objects.front().primitive_poses[0].position.x;
         pose.position.y = objects.front().primitive_poses[0].position.y;
       }
-      pose.position.z = plane_z - 0.5 * min_surface_thickness;  // top face at plane_z
+      pose.position.z = plane_z - 0.5 * support_thickness;  // top face at plane_z
       pose.orientation.w = 1.0;
       support.primitives.push_back(box);
       support.primitive_poses.push_back(pose);
@@ -1480,6 +1637,60 @@ class GetPlanningSceneServer : public rclcpp::Node {
       floor.primitive_poses.push_back(fpose);
       floor.operation = moveit_msgs::msg::CollisionObject::ADD;
       kept.push_back(floor);
+    }
+
+    if (this->get_parameter("add_mount_table").as_bool()) {
+      // What the robot stands on in the world file. The pick table is a thin slab resting on top of it.
+      const auto size = this->get_parameter("mount_table_size").as_double_array();
+      const auto cxy = this->get_parameter("mount_table_xy").as_double_array();
+      const double top = this->get_parameter("mount_table_top_z").as_double();
+      if (size.size() == 3 && cxy.size() == 2) {
+        moveit_msgs::msg::CollisionObject slab;
+        slab.header.frame_id = target_frame;
+        slab.id = "mount_table";
+        shape_msgs::msg::SolidPrimitive sbox;
+        sbox.type = shape_msgs::msg::SolidPrimitive::BOX;
+        sbox.dimensions = {size[0], size[1], size[2]};
+        geometry_msgs::msg::Pose spose;
+        spose.position.x = cxy[0];
+        spose.position.y = cxy[1];
+        spose.position.z = top - 0.5 * size[2];
+        spose.orientation.w = 1.0;
+        slab.primitives.push_back(sbox);
+        slab.primitive_poses.push_back(spose);
+        slab.operation = moveit_msgs::msg::CollisionObject::ADD;
+        kept.push_back(slab);
+
+        const auto leg_xy = this->get_parameter("mount_leg_xy").as_double_array();
+        const double floor_top = this->get_parameter("floor_z").as_double();
+        const double slab_bottom = top - size[2];
+        if (this->get_parameter("mount_table_legs").as_bool() && leg_xy.size() == 2 && slab_bottom > floor_top) {
+          const double leg_len = slab_bottom - floor_top;
+          const double leg_r = this->get_parameter("mount_leg_radius").as_double();
+          int leg_i = 0;
+          for (const double sx : {1.0, -1.0}) {
+            for (const double sy : {1.0, -1.0}) {
+              moveit_msgs::msg::CollisionObject leg;
+              leg.header.frame_id = target_frame;
+              leg.id = "mount_table_leg_" + std::to_string(leg_i++);
+              shape_msgs::msg::SolidPrimitive cyl;
+              cyl.type = shape_msgs::msg::SolidPrimitive::CYLINDER;
+              cyl.dimensions.resize(2);
+              cyl.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT] = leg_len;
+              cyl.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_RADIUS] = leg_r;
+              geometry_msgs::msg::Pose lpose;
+              lpose.position.x = cxy[0] + sx * leg_xy[0];
+              lpose.position.y = cxy[1] + sy * leg_xy[1];
+              lpose.position.z = floor_top + 0.5 * leg_len;
+              lpose.orientation.w = 1.0;
+              leg.primitives.push_back(cyl);
+              leg.primitive_poses.push_back(lpose);
+              leg.operation = moveit_msgs::msg::CollisionObject::ADD;
+              kept.push_back(leg);
+            }
+          }
+        }
+      }
     }
 
     response->scene_world.collision_objects = kept;
@@ -1542,6 +1753,15 @@ class GetPlanningSceneServer : public rclcpp::Node {
       // The RSD pipeline rejects an empty size and, with no frame yet, sleeps up to 10s in this
       // callback. A live refresh has no size, so stop here.
       if (scene_only) {
+        response->success = false;
+        return;
+      }
+      // The RSD pipeline has no robot mask, so when the PCL detector sees nothing (every cluster was
+      // the arm itself, or the object is in the gripper) it turns the arm links into phantom cylinders
+      // and boxes. Report "nothing found" instead.
+      if (!this->get_parameter("enable_rsd_fallback").as_bool()) {
+        RCLCPP_WARN(this->get_logger(), "PCL detector found no objects; RSD fallback is disabled, returning failure");
+        *response = ur_interfaces::srv::GetPlanningScene::Response();
         response->success = false;
         return;
       }
