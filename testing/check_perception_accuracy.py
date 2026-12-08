@@ -15,7 +15,11 @@ Box:
     python3 testing/check_perception_accuracy.py --shape box \
         --gt 0.35 0.0 0.04 --gt-dims 0.04 0.04 0.08
 
-Cylinder dims are [height, radius] (SolidPrimitive order), box dims [x, y, z].
+Cylinder dims are [height, radius] (SolidPrimitive order), box dims [x, y, z], sphere [radius].
+The fitted shape type is checked against --gt-shape (the real shape), so a ball fitted as a
+cylinder fails:
+    python3 testing/check_perception_accuracy.py --shape sphere --gt-shape sphere \
+        --gt 0.35 0.0 0.07 --gt-dims 0.03
 Use --repeat N to see variance across RANSAC runs.
 """
 
@@ -33,7 +37,8 @@ from shape_msgs.msg import SolidPrimitive
 from ur_interfaces.srv import GetPlanningScene
 
 SERVICE = "/get_planning_scene_ur"
-TYPE_NAMES = {SolidPrimitive.BOX: "box", SolidPrimitive.CYLINDER: "cylinder"}
+TYPE_NAMES = {SolidPrimitive.BOX: "box", SolidPrimitive.CYLINDER: "cylinder",
+              SolidPrimitive.SPHERE: "sphere"}
 
 
 def call(node, client, shape, dims, timeout):
@@ -73,7 +78,9 @@ def evaluate(resp, args):
         "dx_mm": 1000 * dx, "dy_mm": 1000 * dy, "dz_mm": 1000 * dz,
         "dims": list(prim.dimensions),
         "dim_err_mm": None,
-        "shape_ok": TYPE_NAMES.get(prim.type) == args.shape,
+        # Compared with the TRUE shape, not the shape asked for in the request, so a ball fitted as a
+        # cylinder fails even though "cylinder" was requested.
+        "shape_ok": TYPE_NAMES.get(prim.type) == (args.gt_shape or args.shape),
     }
     if args.gt_dims and len(args.gt_dims) == len(prim.dimensions):
         out["dim_err_mm"] = [1000 * (a - b)
@@ -84,7 +91,10 @@ def evaluate(resp, args):
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawTextHelpFormatter)
-    p.add_argument("--shape", default="cylinder", choices=["cylinder", "box"])
+    p.add_argument("--shape", default="cylinder", choices=["cylinder", "box", "sphere"],
+                   help="target_shape sent to the service")
+    p.add_argument("--gt-shape", default=None, choices=["cylinder", "box", "sphere"],
+                   help="true shape of the object (default: same as --shape)")
     p.add_argument("--dims", type=float, nargs="*", default=None,
                    help="dims sent to the service (default: --gt-dims)")
     p.add_argument("--gt", type=float, nargs=3, required=True,
