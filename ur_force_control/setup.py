@@ -13,6 +13,8 @@ setup(
             "launch/ft_monitor.launch.py",
             "launch/wrench_estimator.launch.py",
             "launch/joint_impedance.launch.py",
+            "launch/admittance.launch.py",
+            "launch/real_current_sensing.launch.py",
         ]),
     ],
     install_requires=["setuptools"],

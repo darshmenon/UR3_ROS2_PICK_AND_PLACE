@@ -6,9 +6,10 @@
  * from joint torques via the Jacobian-transpose relationship: tau = J^T * F, solved as
  * F = pinv(J^T) * tau_ext, where tau_ext = measured joint effort plus the model's
  * predicted gravity torque g(q) (computed via Pinocchio RNEA from the full-body URDF,
- * so gripper mass is accounted for too) minus an optional residual bias. (g(q) is added,
- * not subtracted: holding the arm still at rest requires commanded torque -g(q), so at
- * equilibrium tau_measured == -g(q) and tau_ext = tau_measured + g(q) == 0.)
+ * so gripper mass is accounted for too) minus an optional residual bias. (g(q) is subtracted:
+ * holding the arm still requires commanded torque +g(q), so at equilibrium
+ * tau_measured == g(q) and tau_ext = tau_measured - g(q) == 0. Same sign as the impedance
+ * controllers and MuJoCo's qfrc_bias; gravity_scale flips or scales it for experiments.)
  *
  * Unlike a plain effort-threshold tare, this stays valid as the arm moves — g(q) is
  * recomputed every cycle from the live joint configuration, not fixed at a single pose.
@@ -53,6 +54,8 @@ public:
     publish_rate_hz_ = declare_parameter("publish_rate_hz", 30.0);
     force_threshold_n_ = declare_parameter("force_threshold_n", 15.0);
     damping_lambda_ = declare_parameter("damping_lambda", 0.05);
+    gravity_scale_ = declare_parameter("gravity_scale", 1.0);
+    declare_parameter("joint_states_topic", std::string("/joint_states"));
 
     wrench_pub_ = create_publisher<geometry_msgs::msg::WrenchStamped>("/ft/estimated_wrench", 10);
     contact_pub_ = create_publisher<std_msgs::msg::Bool>("/ft/arm_contact_detected", 10);
@@ -85,7 +88,7 @@ public:
     // must be newer than the request time) spuriously fails whenever the simulation's
     // real-time factor lags the wall clock even slightly.
     joint_state_sub_ = create_subscription<sensor_msgs::msg::JointState>(
-      "/joint_states", rclcpp::SensorDataQoS(),
+      get_parameter("joint_states_topic").as_string(), rclcpp::SensorDataQoS(),
       std::bind(&ExternalWrenchEstimator::jointStateCallback, this, std::placeholders::_1));
 
     auto period = std::chrono::duration<double>(1.0 / publish_rate_hz_);
@@ -191,7 +194,7 @@ private:
     if (bias.size() != tau.size()) {
       bias.setZero(tau.size());
     }
-    Eigen::VectorXd tau_ext = tau + gravity_arm - bias;
+    Eigen::VectorXd tau_ext = tau - gravity_scale_ * gravity_arm - bias;
 
     Eigen::MatrixXd jacobian = state.getJacobian(jmg);
     Eigen::MatrixXd jacobian_t = jacobian.transpose();  // N x 6
@@ -225,7 +228,7 @@ private:
     contact.data = wrench.head<3>().norm() > force_threshold_n_;
     contact_pub_->publish(contact);
 
-    last_residual_ = tau + gravity_arm;
+    last_residual_ = tau - gravity_scale_ * gravity_arm;
   }
 
   void zeroWrenchCallback(
@@ -250,6 +253,7 @@ private:
   double publish_rate_hz_;
   double force_threshold_n_;
   double damping_lambda_;
+  double gravity_scale_{1.0};
 
   std::shared_ptr<MoveGroupInterface> move_group_;
   moveit::core::RobotModelConstPtr robot_model_;
