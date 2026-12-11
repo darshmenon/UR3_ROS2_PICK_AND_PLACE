@@ -28,13 +28,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark_grippers as bench  # noqa: E402
 from object_success import judge  # noqa: E402
-from doctor_run import score_trial  # noqa: E402
+from doctor_run import score_trial, _score_traj  # noqa: E402
 from trial_trace import TrialTrace  # noqa: E402
 
 # moveit_config/config/initial_positions.yaml: pan, lift, elbow, wrist_1, wrist_2, wrist_3
 START_POSE = [-0.1, -1.6315, 0.0, 1.8251, 0.0, 1.2844]
 FIELDS = ["pipeline", "gripper", "object", "trial", "executed", "success", "error_xy_m", "error_z_m",
-          "perception_error_xy_m", "cycle_time_s", "lifted_m", "err_dx_m", "err_dy_m", "notes", "finger_joint_max_rad", "tilt_deg", "doctor_code"]
+          "perception_error_xy_m", "cycle_time_s", "lifted_m", "err_dx_m", "err_dy_m", "notes", "finger_joint_max_rad", "tilt_deg", "doctor_code", "traj_codes"]
 
 
 def launch_mtc(gripper, domain, attempts, startup, overrides=""):
@@ -96,8 +96,9 @@ class DemoRecorder:
     """Log joint states (and the object's true pose, 2 Hz) during one MTC run; saved as an .npz only for successes,
     so the files are demonstrations for imitation learning (obs = q, qd, object pose; action = next q)."""
 
-    def __init__(self, node, out_dir):
+    def __init__(self, node, out_dir, save_npz=True):
         from sensor_msgs.msg import JointState
+        self.save_npz = save_npz
         self.out = Path(out_dir)
         self.out.mkdir(parents=True, exist_ok=True)
         self.q, self.obj, self.on = [], [], False
@@ -118,9 +119,24 @@ class DemoRecorder:
                 self.obj.append((time.time(), *p[:3]))
             time.sleep(0.5)
 
+    def save_csv(self, path):
+        """t + the arm joints (no gripper joints) for trajlens; written for every trial, success or not."""
+        self.on = False
+        if len(self.q) < 20:
+            return None
+        order = ["shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3"]
+        names = sorted((n for n in self.q[0][1] if "finger" not in n and "knuckle" not in n),
+                       key=lambda n: next((i for i, o in enumerate(order) if o in n), 99))
+        t0 = self.q[0][0]
+        with open(path, "w") as f:
+            f.write("t," + ",".join(names) + "\n")
+            for t, d in self.q:
+                f.write(f"{t - t0:.4f}," + ",".join(f"{d.get(n, float('nan')):.6f}" for n in names) + "\n")
+        return path
+
     def save(self, name, success):
         self.on = False
-        if not success or len(self.q) < 20:
+        if not success or len(self.q) < 20 or not self.save_npz:
             return
         import numpy as np
         names = sorted(self.q[0][1])
@@ -244,7 +260,8 @@ def run_cell(args, g, name):
             print(f"[mtc] gripper not answering yet (warm-up {warm + 1}/6)", flush=True)
         recorder =bench.Recorder(node, args.record_topic, args.record_dir, args.record_period,
                                   args.record_frames, tail_s=args.record_tail) if args.record_dir else None
-        demo = DemoRecorder(node, args.demo_dir) if args.demo_dir else None
+        demo = DemoRecorder(node, args.demo_dir or args.doctor_traj_dir, save_npz=bool(args.demo_dir)) \
+            if (args.demo_dir or args.doctor_traj_dir) else None
         if args.trace_dir:
             trace = TrialTrace(args.trace_dir)
             trace.attach(node)
@@ -394,8 +411,16 @@ def run_cell(args, g, name):
                              finger_joint_max_rad=fing["max"], tilt_deg=tilt, doctor_code=doctor_code))
             if recorder is not None:
                 recorder.save(f"mtc_{g}_{name}_t{t}", success)
+            traj_codes = ""
             if demo is not None:
                 demo.save(f"mtc_{g}_{name}_t{t}_{int(time.time())}", success)
+            if args.doctor_traj_dir:
+                csv_path = demo.save_csv(Path(args.doctor_traj_dir) / f"mtc_{g}_{name}_t{t}.csv")
+                if csv_path:
+                    tr = _score_traj(Path(csv_path))
+                    traj_codes = "missing" if tr.get("missing") else \
+                        ",".join(sorted({f["code"] for f in tr["findings"] if str(f.get("level")).upper() in ("WARN", "ERROR")}))
+                    rows[-1]["traj_codes"] = traj_codes
             if trace is not None:
                 trace.save(success=success, notes=rows[-1]["notes"], cycle_time_s=cycle)
             print(f"[mtc] {g}/{name} trial {t}: success={success} xy={ex_xy * 1000:.0f}mm "
@@ -458,6 +483,8 @@ def main():
                     help="publish the object's true xy on /vlm/target_pose so MTC picks it (default: on for clutter_* objects)")
     ap.add_argument("--no-hint-target", dest="hint_target", action="store_false")
     ap.add_argument("--record-tail", type=float, default=0.0, help="also save a strip of the last N seconds of each trial")
+    ap.add_argument("--doctor-traj-dir", default=None,
+                    help="write each trial's arm joint CSV here and score it with trajlens (traj_codes column)")
     ap.add_argument("--demo-dir", default=None, help="save joint-state demos of successful trials here (.npz)")
     ap.add_argument("--trace-dir", default=None,
                     help="save joint states, clock, controller reference and planned trajectory of every trial (.npz)")
@@ -502,6 +529,7 @@ def main():
                                    "--record-tail", str(args.record_tail)]
                                   if args.record_dir else []),
                                 *(["--demo-dir", args.demo_dir] if args.demo_dir else []),
+                                *(["--doctor-traj-dir", args.doctor_traj_dir] if args.doctor_traj_dir else []),
                                 *(["--trace-dir", args.trace_dir] if args.trace_dir else []),
                                 "--output", str(tmp)], check=False)
                 got = []
