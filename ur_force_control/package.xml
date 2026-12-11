@@ -18,7 +18,12 @@
   <depend>moveit_ros_planning_interface</depend>
   <depend>moveit_core</depend>
   <depend>pinocchio</depend>
+  <depend>controller_interface</depend>
+  <depend>hardware_interface</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp_lifecycle</depend>
   <export>
     <build_type>ament_cmake</build_type>
+    <controller_interface plugin="${prefix}/cartesian_impedance_controller_plugins.xml"/>
   </export>
 </package>

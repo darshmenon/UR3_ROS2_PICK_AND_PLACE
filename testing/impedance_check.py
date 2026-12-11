@@ -35,16 +35,19 @@ def one_run(scale, args):
                              preexec_fn=os.setsid)
         procs.append(p)
 
-    def run(cmd, t=40):
-        subprocess.run(["bash", "-c", src + cmd], env=env, capture_output=True, text=True, timeout=t)
+    def run(cmd, t=90):
+        r = subprocess.run(["bash", "-c", src + cmd], env=env, capture_output=True, text=True, timeout=t)
+        if r.returncode != 0:
+            print(f"cmd failed ({r.returncode}): {cmd}\n{r.stderr[-800:]}", flush=True)
+        return r
 
     def wrench(fy):
         subprocess.run(["gz", "topic", "-t", "/world/default/wrench/persistent", "-m", "gz.msgs.EntityWrench", "-p",
                         'entity {name: "ur::wrist_3_link" type: LINK} wrench {force {x: 0 y: %f z: 0}}' % fy],
                        capture_output=True, timeout=20)
 
-    kp = [k * (scale if i >= 3 else 1.0) for i, k in enumerate(STIFF)]
-    kd = [d * (scale if i >= 3 else 1.0) for i, d in enumerate(DAMP)]
+    kp = [k * args.stiff_scale * (scale if i >= 3 else 1.0) for i, k in enumerate(STIFF)]
+    kd = [d * args.damp_scale * (scale if i >= 3 else 1.0) for i, d in enumerate(DAMP)]
     bench.stop_sim([])
     out = {}
     try:
@@ -53,10 +56,28 @@ def one_run(scale, args):
         time.sleep(args.settle)
         spawn("ros2 run ur_force_control joint_impedance_controller --ros-args -p use_sim_time:=true "
               f"-p stiffness:='{kp}' -p damping:='{kd}' -p sim_time_timer:={'true' if args.sim_time_timer else 'false'} "
-              f"-p gravity_scale:={args.gravity_scale}",
+              f"-p gravity_scale:={args.gravity_scale} -p velocity_lpf_alpha:=0.15 -p velocity_clamp:=3.0 "
+              f"-p debug_logging:=true -p debug_log_period_ms:=500",
               REPO / "logs" / "imp_check_node.log")
-        time.sleep(8)
-        run("ros2 control switch_controllers --deactivate arm_controller --activate forward_command_controller_effort")
+        # Wait until effort controllers are actually loaded (spawner chain finishes after arm/gripper).
+        ready_deadline = time.time() + 120
+        while time.time() < ready_deadline:
+            try:
+                r = run("ros2 control list_controllers", t=30)
+            except subprocess.TimeoutExpired:
+                time.sleep(2)
+                continue
+            txt = (r.stdout or "") + (r.stderr or "")
+            if "forward_command_controller_effort" in txt:
+                print("controllers ready", flush=True)
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError("forward_command_controller_effort never appeared")
+        time.sleep(2)
+        sw = run("ros2 control switch_controllers --deactivate arm_controller --activate forward_command_controller_effort")
+        if sw.returncode != 0:
+            raise RuntimeError("failed to switch to forward_command_controller_effort: " + (sw.stderr or "")[-400:])
 
         import rclpy
         from rclpy.node import Node
@@ -138,7 +159,11 @@ def main():
     ap.add_argument("--hold", type=float, default=10.0)
     ap.add_argument("--push", type=float, default=12.0)
     ap.add_argument("--force", type=float, default=45.0, help="sideways force on wrist_3_link (N)")
-    ap.add_argument("--sim-time-timer", action="store_true")
+    ap.add_argument("--stiff-scale", type=float, default=1.0, help="multiplier on all stiffness gains")
+    ap.add_argument("--damp-scale", type=float, default=1.0, help="multiplier on all damping gains")
+    ap.add_argument("--sim-time-timer", action="store_true", default=True,
+                    help="tick impedance on /clock (default on; use --no-sim-time-timer for wall clock)")
+    ap.add_argument("--no-sim-time-timer", action="store_false", dest="sim_time_timer")
     ap.add_argument("--gravity-scale", type=float, default=1.0, help="multiplier on the gravity feedforward (1 = controller default)")
     args = ap.parse_args()
     print(f"{'wrist scale':>11} {'settled':>8} {'hold':>7} {'pushed':>7} {'rel+5s':>7} {'rel+20s':>8}   (max |joint deviation| in rad)")

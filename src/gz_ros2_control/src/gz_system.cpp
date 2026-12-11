@@ -849,6 +849,12 @@ hardware_interface::return_type GazeboSimSystem::write(
         vel->Data()[0] = target_vel;
       }
     } else if (this->dataPtr->joints_[i].joint_control_method & EFFORT) {
+      // Clear any velocity command left over from position mode so it cannot fight the effort command
+      auto stale_vel = this->dataPtr->ecm->Component<sim::components::JointVelocityCmd>(
+        this->dataPtr->joints_[i].sim_joint);
+      if (stale_vel != nullptr && !stale_vel->Data().empty()) {
+        stale_vel->Data()[0] = 0.0;
+      }
       if (!this->dataPtr->ecm->Component<sim::components::JointForceCmd>(
           this->dataPtr->joints_[i].sim_joint))
       {

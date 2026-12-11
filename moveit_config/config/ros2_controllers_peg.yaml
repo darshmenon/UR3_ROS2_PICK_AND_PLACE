@@ -13,8 +13,8 @@ controller_manager:
     forward_command_controller_effort:
       type: forward_command_controller/ForwardCommandController
 
-    impedance_controller:
-      type: joint_trajectory_controller/JointTrajectoryController
+    cartesian_impedance_controller:
+      type: ur_force_control/CartesianImpedanceController
 
     # arm_with_gripper_controller:
     #   type: joint_trajectory_controller/JointTrajectoryController
@@ -83,7 +83,7 @@ forward_command_controller_effort:
       - wrist_3_joint
     interface_name: effort
 
-impedance_controller:
+cartesian_impedance_controller:
   ros__parameters:
     joints:
       - shoulder_pan_joint
@@ -92,12 +92,12 @@ impedance_controller:
       - wrist_1_joint
       - wrist_2_joint
       - wrist_3_joint
-    command_interfaces:
-      - effort
-    state_interfaces:
-      - position
-      - velocity
-    allow_nonzero_velocity_at_trajectory_end: true
-    constraints:
-      stopped_velocity_tolerance: 0.1
-      goal_time: 5.0
+    tip_frame: peg_tip
+    stiffness: [800.0, 800.0, 800.0, 30.0, 30.0, 30.0]
+    effort_limits: [56.0, 56.0, 28.0, 12.0, 12.0, 12.0]
+    m_eff_lin: 0.3
+    m_eff_rot: 0.0005
+    joint_damping: 0.1
+    gravity_scale: 1.0
+    target_timeout_s: 0.5
+    enable_admittance: false

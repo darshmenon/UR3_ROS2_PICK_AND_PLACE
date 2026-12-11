@@ -51,6 +51,52 @@ class Admittance:
         return self.pos.copy()
 
 
+def rotvec_to_matrix(v):
+    """Rodrigues: rotation matrix of a rotation vector (axis * angle)."""
+    v = np.asarray(v, dtype=float)
+    th = float(np.linalg.norm(v))
+    K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    if th < 1e-9:
+        return np.eye(3) + K
+    K = K / th
+    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * K @ K
+
+
+@dataclass
+class AdmittanceRot:
+    """Rotational admittance: inertia * alpha + damping * omega + stiffness * theta = moment, theta a small rotation
+    vector away from the reference orientation (base axes). Apply as R = rotvec_to_matrix(theta) @ R_ref."""
+    inertia: np.ndarray = field(default_factory=lambda: np.full(3, 0.05))   # kg m^2 (virtual)
+    damping: np.ndarray = field(default_factory=lambda: np.full(3, 3.0))    # N m s/rad
+    stiffness: np.ndarray = field(default_factory=lambda: np.full(3, 0.0))  # N m/rad
+    max_rate: float = 0.3                                                   # rad/s clamp
+    max_angle: float = 0.35                                                 # rad, total rotation allowed
+    theta: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    omega: np.ndarray = field(default_factory=lambda: np.zeros(3))
+
+    def reset(self):
+        self.theta, self.omega = np.zeros(3), np.zeros(3)
+
+    def step(self, moment, dt: float) -> np.ndarray:
+        moment = np.asarray(moment, dtype=float)
+        if not (math.isfinite(dt) and dt >= 0.0) or not np.all(np.isfinite(moment)):
+            raise ValueError("dt and moment must be finite, dt not negative")
+        if dt == 0.0:
+            return self.theta.copy()
+        if np.any(self.damping * dt / self.inertia >= 1.0):
+            raise ValueError("unstable: damping * dt / inertia must be below 1")
+        self.omega = self.omega + (moment - self.damping * self.omega - self.stiffness * self.theta) / self.inertia * dt
+        rate = float(np.linalg.norm(self.omega))
+        if rate > self.max_rate:
+            self.omega *= self.max_rate / rate
+        self.theta = self.theta + self.omega * dt
+        angle = float(np.linalg.norm(self.theta))
+        if angle > self.max_angle:
+            self.theta *= self.max_angle / angle
+            self.omega[:] = 0.0
+        return self.theta.copy()
+
+
 def spiral(pitch: float = 0.0015, max_radius: float = 0.008, step: float = 0.0005) -> Iterator[Tuple[float, float]]:
     """Archimedean spiral offsets (x, y) from the nominal hole position, about `step` metres apart, `pitch` metres
     between turns, until `max_radius`. Use it to search for a hole when the peg tip rests on the surface."""

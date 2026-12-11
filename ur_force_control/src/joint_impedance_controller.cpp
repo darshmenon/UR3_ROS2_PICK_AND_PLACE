@@ -68,10 +68,15 @@ public:
     // Multiplier on the gravity feedforward (tau = ... + gravity_scale * g(q)). 1.0 is the textbook sign (verified in MuJoCo); kept as a
     // parameter so the sign/size of the compensation can be tested against the sim (see testing/impedance_check.py).
     gravity_scale_ = declare_parameter("gravity_scale", 1.0);
+    // Gazebo joint_states velocity is noisy / sometimes spiked; raw D*qdot saturates effort and chatters.
+    velocity_lpf_alpha_ = declare_parameter("velocity_lpf_alpha", 0.15);  // 1 = no filter, smaller = heavier
+    velocity_clamp_ = declare_parameter("velocity_clamp", 3.0);           // rad/s used for damping only
     debug_logging_ = declare_parameter("debug_logging", false);
     debug_log_period_ms_ = declare_parameter("debug_log_period_ms", 200);
 
     validateParameters();
+    qd_filt_.setZero(static_cast<Eigen::Index>(joint_names_.size()));
+    qd_filt_ready_ = false;
 
     target_sub_ = create_subscription<std_msgs::msg::Float64MultiArray>(
       "/joint_impedance_controller/target_positions", 10,
@@ -139,6 +144,12 @@ private:
     }
     if (debug_log_period_ms_ <= 0) {
       throw std::runtime_error("debug_log_period_ms must be > 0");
+    }
+    if (!std::isfinite(velocity_lpf_alpha_) || velocity_lpf_alpha_ <= 0.0 || velocity_lpf_alpha_ > 1.0) {
+      throw std::runtime_error("velocity_lpf_alpha must be in (0, 1]");
+    }
+    if (!std::isfinite(velocity_clamp_) || velocity_clamp_ <= 0.0) {
+      throw std::runtime_error("velocity_clamp must be finite and > 0");
     }
     for (size_t i = 0; i < joint_names_.size(); ++i) {
       if (joint_names_[i].empty()) {
@@ -283,14 +294,29 @@ private:
 
     moveit::core::RobotState state(robot_model_);
     Eigen::VectorXd q(joint_names_.size());
-    Eigen::VectorXd qdot(joint_names_.size());
+    Eigen::VectorXd qdot_raw(joint_names_.size());
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       state = *state_;
       for (size_t i = 0; i < joint_names_.size(); ++i) {
         q(i) = state.getVariablePosition(joint_names_[i]);
-        qdot(i) = state.getVariableVelocity(joint_names_[i]);
+        qdot_raw(i) = state.getVariableVelocity(joint_names_[i]);
+        if (!std::isfinite(qdot_raw(i))) {
+          qdot_raw(i) = 0.0;
+        }
       }
+    }
+
+    // First-order LPF, then clamp before D*qdot (stops Gazebo velocity spikes from saturating τ).
+    Eigen::VectorXd qdot(joint_names_.size());
+    if (!qd_filt_ready_ || qd_filt_.size() != qdot_raw.size()) {
+      qd_filt_ = qdot_raw;
+      qd_filt_ready_ = true;
+    } else {
+      qd_filt_ = velocity_lpf_alpha_ * qdot_raw + (1.0 - velocity_lpf_alpha_) * qd_filt_;
+    }
+    for (size_t i = 0; i < joint_names_.size(); ++i) {
+      qdot(i) = std::clamp(qd_filt_(i), -velocity_clamp_, velocity_clamp_);
     }
 
     Eigen::VectorXd target;
@@ -323,6 +349,7 @@ private:
       RCLCPP_INFO_THROTTLE(
         get_logger(), *get_clock(), debug_log_period_ms_,
         "impedance_debug q=[%.4f %.4f %.4f %.4f %.4f %.4f] "
+        "qdot_raw=[%.4f %.4f %.4f %.4f %.4f %.4f] "
         "qdot=[%.4f %.4f %.4f %.4f %.4f %.4f] "
         "target=[%.4f %.4f %.4f %.4f %.4f %.4f] "
         "gravity=[%.4f %.4f %.4f %.4f %.4f %.4f] "
@@ -331,6 +358,7 @@ private:
         "raw_tau=[%.4f %.4f %.4f %.4f %.4f %.4f] "
         "cmd_tau=[%.4f %.4f %.4f %.4f %.4f %.4f] saturated=%s",
         q(0), q(1), q(2), q(3), q(4), q(5),
+        qdot_raw(0), qdot_raw(1), qdot_raw(2), qdot_raw(3), qdot_raw(4), qdot_raw(5),
         qdot(0), qdot(1), qdot(2), qdot(3), qdot(4), qdot(5),
         target(0), target(1), target(2), target(3), target(4), target(5),
         gravity(0), gravity(1), gravity(2), gravity(3), gravity(4), gravity(5),
@@ -354,6 +382,10 @@ private:
   moveit::core::RobotModelConstPtr robot_model_;
   bool sim_time_timer_{false};
   double gravity_scale_{1.0};
+  double velocity_lpf_alpha_{0.15};
+  double velocity_clamp_{3.0};
+  Eigen::VectorXd qd_filt_;
+  bool qd_filt_ready_{false};
   pinocchio::Model pin_model_;
   pinocchio::Data pin_data_;
 

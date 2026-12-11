@@ -14,7 +14,7 @@ Logic and metrics: ur_force_control/ur_force_control/press_core.py.
 JointPositionController in force mode, run every physics step). The physics engine used here (bullet-featherstone)
 ignored contact kp and did not apply a joint to the world other than a fixed one, hence the fixed base link.
 
-Writes testing/_out/press_ab/<time>/: one CSV per trial (commands), one force CSV per trial, trials.csv, summary.json.
+Writes testing/_out/press_ab/<time>/: one CSV per trial (commands), one force CSV and one joints CSV (trajlens format) per trial, trials.csv, summary.json.
 """
 import argparse
 import csv
@@ -204,6 +204,7 @@ def run_trial(rig, fk, hover_q, mode, cfg, command_time, real=None):
     rig.ft.clear()
     t0 = last = rig.now()
     newest, force, used, commands, abort = t0, 0.0, 0, [], ""
+    rig.joint_log = []                                # measured joints per control tick, written as joints_NN_mode.csv for trajlens
     pending = deque()
     while True:
         rig.spin_until(lambda: rig.now() - last >= 1.0 / RATE, wall_timeout=10.0)
@@ -236,6 +237,7 @@ def run_trial(rig, fk, hover_q, mode, cfg, command_time, real=None):
             rig.send(pending.popleft()[1], command_time)
         qm = rig.q + (real.rng.normal(0.0, real.joint_noise, 6) if real is not None and real.joint_noise else 0.0)
         commands.append((now - t0, z, force, fk(qm)[0][2]))
+        rig.joint_log.append([now - t0] + [float(v) for v in rig.q])
     rig.send(hover_q, 2.0)                            # leave the face at once, also after an abort
     rig.sleep(2.5)
     times = [t - t0 for t, _ in rig.ft[:used]]
@@ -375,6 +377,7 @@ def main():
             commands, times, forces, abort, limited = run_trial(rig, fk, hover_q, mode, cfg, args.command_time, real)
             write_csv(out / f"trial_{i:02d}_{mode}.csv", ["t", "z_cmd", "force_n", "z_measured"], commands)
             write_csv(out / f"force_{i:02d}_{mode}.csv", ["t", "force_n"], zip(times, forces))
+            write_csv(out / f"joints_{i:02d}_{mode}.csv", ["t"] + JOINTS, rig.joint_log)
             m = metrics(times, forces, cfg, aborted=abort)
             if args.diagnostic:
                 depths = [cfg.surface_z - c[3] for c in commands]

@@ -1,0 +1,10 @@
+<library path="cartesian_impedance_controller_plugin">
+  <class name="ur_force_control/CartesianImpedanceController"
+         type="ur_force_control::CartesianImpedanceController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>
+      Cartesian impedance (and optional in-loop admittance) writing joint effort
+      interfaces inside the ros2_control update loop.
+    </description>
+  </class>
+</library>

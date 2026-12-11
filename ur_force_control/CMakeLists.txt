@@ -15,6 +15,9 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(pinocchio REQUIRED)
+find_package(controller_interface QUIET)
+find_package(pluginlib QUIET)
+find_package(rclcpp_lifecycle QUIET)
 
 ament_python_install_package(${PROJECT_NAME})
 
@@ -24,6 +27,7 @@ install(PROGRAMS
   ur_force_control/wrench_filter_node.py
   ur_force_control/admittance_node.py
   ur_force_control/current_to_torque_node.py
+  ur_force_control/payload_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -77,6 +81,33 @@ install(TARGETS external_wrench_estimator joint_impedance_controller cartesian_i
 )
 
 include_directories(include)
+
+# Real ros2_control plugin (effort interfaces in the CM update loop). Optional if deps missing.
+if(controller_interface_FOUND AND pluginlib_FOUND AND rclcpp_lifecycle_FOUND)
+  add_library(cartesian_impedance_controller_plugin SHARED src/cartesian_impedance_controller_plugin.cpp)
+  target_compile_features(cartesian_impedance_controller_plugin PUBLIC cxx_std_17)
+  target_include_directories(cartesian_impedance_controller_plugin PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+  ament_target_dependencies(cartesian_impedance_controller_plugin
+    controller_interface
+    pluginlib
+    rclcpp
+    rclcpp_lifecycle
+    geometry_msgs
+    std_msgs
+    std_srvs
+  )
+  target_link_libraries(cartesian_impedance_controller_plugin
+    pinocchio::pinocchio_default
+    pinocchio::pinocchio_parsers
+  )
+  pluginlib_export_plugin_description_file(controller_interface cartesian_impedance_controller_plugins.xml)
+  install(TARGETS cartesian_impedance_controller_plugin DESTINATION lib)
+  install(FILES cartesian_impedance_controller_plugins.xml DESTINATION share/${PROJECT_NAME})
+else()
+  message(WARNING "controller_interface/pluginlib missing: cartesian impedance ros2_control plugin not built")
+endif()
 add_executable(admittance_cli src/admittance_cli.cpp)
 add_executable(admittance_bench src/admittance_bench.cpp)
 target_compile_features(admittance_cli PUBLIC cxx_std_17)
