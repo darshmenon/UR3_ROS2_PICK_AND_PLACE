@@ -22,6 +22,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "testing"), str(REPO / "ur_dual_coordination"), str(REPO / "ur_perception")]
+from doctor_run import score_hold  # noqa: E402
 import benchmark_grippers as bench  # noqa: E402
 import dual_sim_test as dst  # noqa: E402
 from ur_dual_coordination.shape_grasp import Grasp, classify, plan_grasp, segment  # noqa: E402
@@ -113,22 +114,37 @@ class Robot:
         self.dual.update(self.measured())
         return self.dual.placement(self.dual.tool[side]).translation + np.array([0, 0, MOUNT_Z])
 
-    def move(self, waypoints, step, what, watch=None):
-        """Both arms follow the same timed waypoints; wait until they arrive."""
+    def move(self, waypoints, step, what, watch=None, patience=None, max_joint_speed=0.5):
+        """Both arms follow the same timed waypoints; wait until they arrive.
+
+        time_from_start uses the coordinator's adaptive horizon (max of the
+        nominal step and 1.3 * joint_delta / max_joint_speed) so a large joint
+        jump is not replaced before the arm arrives — the same stall that used
+        to leave dual_sim_test's return ~30 mm short. Default speed 0.5 rad/s
+        (not 1.0) so park→hover jumps get enough time under the UR3 effort limit.
+        """
         from builtin_interfaces.msg import Duration
         from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
         from ur_dual_coordination.kinematics import ARM_JOINTS
+        q_prev = self.measured()
+        times = []
+        t = 0.0
+        for q in waypoints:
+            delta = float(np.max(np.abs(q - q_prev)))
+            t += max(float(step), 1.3 * delta / max(max_joint_speed, 1e-3), 0.05)
+            times.append(t)
+            q_prev = q
         msgs = {}
         for side in ("left", "right"):
             m = JointTrajectory(joint_names=[f"{side}_{j}" for j in ARM_JOINTS])
-            for k, q in enumerate(waypoints):
-                t = step * (k + 1)
+            for q, t in zip(waypoints, times):
                 m.points.append(JointTrajectoryPoint(positions=[float(q[c]) for c in self.cols(side)],
                                                      time_from_start=Duration(sec=int(t), nanosec=int((t % 1) * 1e9))))
             msgs[side] = m
         for side, m in msgs.items():
             self.pubs[side].publish(m)
-        goal, end, err = waypoints[-1], time.time() + 40 + 15 * step * len(waypoints), 9.9
+        goal, err = waypoints[-1], 9.9
+        end = time.time() + (patience or 40 + 15 * times[-1])
         while time.time() < end:
             err = max(float(np.abs(self.measured() - goal)[self.cols(s)].max()) for s in ("left", "right"))
             if watch:
@@ -146,6 +162,12 @@ class Robot:
         while self.cloud is None and time.time() < end:
             time.sleep(0.2)
         if self.cloud is None:
+            # Bridge or camera model can vanish after a failed attempt; respawn once.
+            dst.gz_create(CAMERA_SDF)
+            end = time.time() + 30
+            while self.cloud is None and time.time() < end:
+                time.sleep(0.2)
+        if self.cloud is None:
             raise RuntimeError("no point cloud from the overhead camera")
         m = self.cloud
         raw = np.frombuffer(bytes(m.data), np.uint8).reshape(-1, m.point_step)
@@ -154,6 +176,91 @@ class Robot:
         ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
         # sensor frame is x forward, y left, z up; the camera is pitched 90 deg to look straight down
         return np.c_[CAM[0] + z[ok], CAM[1] + y[ok], CAM[2] - x[ok]]
+
+
+LEVEL = 0.008        # m one hand may rise ahead of the other before the leading arm is held back
+GIVE_UP = 0.035      # m of height difference that no longer counts as holding it together
+
+
+def along(path, s):
+    """Joint position a fraction `s` (0..1) of the way along equally spaced waypoints."""
+    x = min(max(s, 0.0), 1.0) * (len(path) - 1)
+    i = min(int(x), len(path) - 2)
+    return path[i] + (x - i) * (path[i + 1] - path[i])
+
+
+def lift_together(robot, path, what, steps=14):
+    """Both hands along `path` in small steps, going by what is measured: if one hand falls behind, the other is held
+    back at the same height so they do not twist the object out of each other. Returns None, or why it gave up."""
+    z0 = {s: robot.hand(s)[2] for s in ("left", "right")}
+    plan = []                                    # planned height change of each hand at fine points of the path
+    for s in np.linspace(0.0, 1.0, 101):
+        robot.dual.update(along(path, s))
+        plan.append({side: robot.dual.placement(robot.dual.tool[side]).translation[2] for side in z0})
+    # 2 s nominal per step + long patience: the right wrist saturates at 12 Nm and needs time to catch up.
+    step_t, patience = 2.0, 45
+    for k in range(1, steps + 1):
+        s = k / steps
+        robot.move([along(path, s)], step_t, f"{what} step {k}", patience=patience)
+        rise = {side: robot.hand(side)[2] - z0[side] for side in z0}
+        lead = max(rise, key=lambda side: abs(rise[side]))
+        lag = "right" if lead == "left" else "left"
+        diff = abs(rise["left"] - rise["right"])
+        if diff > LEVEL:
+            held = min(range(101), key=lambda i: abs((plan[i][lead] - plan[0][lead]) - rise[lag])) / 100
+            q = along(path, s).copy()
+            q[robot.cols(lead)] = along(path, held)[robot.cols(lead)]
+            print(f"   {what} step {k}: {lag} hand {1000 * diff:.0f} mm behind, holding the {lead} arm back", flush=True)
+            robot.move([q], step_t, f"{what} level", patience=patience)
+            diff = abs(float(robot.hand("left")[2] - z0["left"] - robot.hand("right")[2] + z0["right"]))
+        lost = [side for side in z0 if robot.js.get(f"{side}_{FINGER}", 0.0) > 0.97 * dst.CLOSE_POS]
+        if lost:
+            return f"{' and '.join(lost)} hand closed on nothing during the {what}"
+        if diff > GIVE_UP:
+            return f"{lag} hand {1000 * diff:.0f} mm behind during the {what}"
+    return None
+
+
+def ensure_closed(robot, arms, retries=2, squeeze=1.5):
+    """Close until each finger is holding (not open, not shut on air) and has stopped moving, then squeeze once harder
+    so the grip is tight before the lift. Returns None or why it failed."""
+    empty = 0.97 * dst.CLOSE_POS
+    open_below = 0.08 * dst.CLOSE_POS
+    steady = 0.01            # finger joint change over the 0.8 s window that counts as settled
+    base_effort = dst.PICK_EFFORT
+    try:
+        for attempt in range(retries + 1):
+            dst.close_grippers(robot.node, sides=tuple(arms))
+            hist, end = [], time.time() + 4.0
+            vals = {}
+            while time.time() < end:
+                time.sleep(0.2)
+                vals = {s: robot.js.get(f"{s}_{FINGER}", float("nan")) for s in arms}
+                if any(not np.isfinite(v) for v in vals.values()):
+                    continue
+                hist.append(dict(vals))
+                holding = all(open_below < v < empty for v in vals.values())
+                still = len(hist) > 4 and all(abs(vals[s] - hist[-5][s]) < steady for s in arms)
+                if holding and still:
+                    print("   grip settled: " + ", ".join(f"{s} finger {vals[s]:.2f}" for s in arms), flush=True)
+                    if squeeze > 1.0:
+                        dst.PICK_EFFORT = base_effort * squeeze
+                        dst.close_grippers(robot.node, sides=tuple(arms))
+                        dst.PICK_EFFORT = base_effort
+                        vals = {s: robot.js.get(f"{s}_{FINGER}", float("nan")) for s in arms}
+                        if not all(open_below < v < empty for v in vals.values()):
+                            break        # squeezing slipped it out: treat as not settled and retry
+                        print("   grip sure: squeezed at %.0f N, " % (base_effort * squeeze)
+                              + ", ".join(f"{s} finger {vals[s]:.2f}" for s in arms), flush=True)
+                    return None
+            lost = [s for s, v in vals.items() if v >= empty]
+            still_open = [s for s, v in vals.items() if v <= open_below]
+            if lost:
+                return f"{' and '.join(lost)} hand closed on nothing (finger >= {empty:.2f})"
+            print(f"   grip not settled (open={still_open or '-'}), re-closing ({attempt + 1}/{retries})", flush=True)
+        return "grippers never settled on the object"
+    finally:
+        dst.PICK_EFFORT = base_effort
 
 
 def solve(dual, q_park, grasp, heights):
@@ -343,6 +450,103 @@ def hold(robot, name, arms, seconds):
     return slip < 0.02 and drop < 0.02, f"slip {1000 * slip:.0f} mm, drop {1000 * drop:.0f} mm in {seconds:.0f} s"
 
 
+def attempt(robot, stage, q_park, name, grasp, before, args):
+    """One pick with the hand(s) as planned: reach, grip, lift, hold, put back."""
+
+    def set_down(why, higher, down, up):
+        stage("setting it down after a failed lift")
+        if higher:
+            robot.move(higher[::-1][1:] + [up[-1]], 2.0, "back down")
+        robot.move(short_of_table(down), 2.0, "lower")
+        dst.close_grippers(robot.node, 0.0, sides=tuple(grasp.arms))
+        robot.move(up[1:], 1.5, "back off")
+        return "FAIL", why
+
+    hands = "both hands" if len(grasp.arms) == 2 else f"the {grasp.arms[0]} hand"
+    arms = tuple(grasp.arms)
+    print(f"   grip with {hands} at " + ", ".join("(%.3f, %.3f, %.3f)" % tuple(p) for p in grasp.points), flush=True)
+    res, down = solve(robot.dual, q_park, grasp, np.linspace(HOVER, 0.0, 6))
+    if res > 0.01:
+        return "FAIL", f"out of reach (IK residual {res:.3f})"
+    up = down[::-1]          # lift straight back up the way the hands came down
+
+    def log(at):
+        """Where the object, each hand and each finger are after a stage, to see where a grip is lost."""
+        p = truth(name)
+        hands_now = ", ".join("%s (%.3f, %.3f, %.3f) finger %.2f" % (s, *robot.hand(s), robot.js.get(f"{s}_{FINGER}", float("nan")))
+                              for s in arms)
+        if p is None:
+            print(f"   [{at}] object GONE; {hands_now}", flush=True)
+            return
+        print(f"   [{at}] object ({p[0]:.3f}, {p[1]:.3f}, {p[2]:.3f}) tilt {tilt_deg(name):.0f} deg; {hands_now}", flush=True)
+    dst.close_grippers(robot.node, 0.0, sides=arms)
+    stage(f"{hands} moving above it")
+    if not robot.move([down[0]], 8.0, "hover", patience=150):
+        return "FAIL", "did not reach the hover pose"
+    log("hover")
+    stage(f"{hands} going down")
+    if not robot.move(down[1:], 1.5, "descent"):
+        return "FAIL", "did not reach the grasp pose"
+    log("at grasp, open")
+    stage("gripping")
+    grip_fail = ensure_closed(robot, arms, squeeze=args.squeeze)
+    log("closed")
+    if grip_fail:
+        dst.close_grippers(robot.node, 0.0, sides=tuple(arms))
+        robot.move(up[1:], 1.5, "back off")
+        return "FAIL", grip_fail
+    stage("lifting")
+    trouble = None
+    if len(arms) == 2 and not args.open_loop:
+        trouble = lift_together(robot, up, "lift")
+    else:
+        robot.move(up[1:], 2.0, "lift")
+    time.sleep(3.0)
+    log("lifted")
+    if trouble:
+        return set_down(trouble, [], down, up)
+    after = truth(name)
+    if after is None:
+        return set_down("object disappeared after the lift", [], down, up)
+    rise = after[2] - before[2]
+    if rise < 0.05:
+        return set_down(f"not lifted (rose {1000 * rise:.0f} mm)", [], down, up)
+    print(f"   lifted {1000 * rise:.0f} mm, holding {args.hold:.0f} s", flush=True)
+    higher, extra = ([], 0.0) if args.no_raise else raise_path(robot.dual, up[-1], arms, max_extra=args.raise_max)
+    if higher:
+        stage("lifting higher, slowly")
+        if len(arms) == 2 and not args.open_loop:
+            trouble = lift_together(robot, [up[-1]] + higher, "raise")
+            if trouble:
+                return set_down(trouble, higher, down, up)
+        else:
+            robot.move(higher, 2.0, "raise")
+        time.sleep(2.0)
+    after = truth(name)
+    if after is None:
+        return set_down("object disappeared during the raise/hold", higher, down, up)
+    height = after[2] - before[2]
+    print(f"   holding {1000 * height:.0f} mm above where it lay ({1000 * extra:.0f} mm raised after the first lift)", flush=True)
+    stage(f"holding {100 * height:.0f} cm up with {hands}")
+    ok, detail = hold(robot, name, arms, args.hold)
+    detail = f"{100 * height:.0f} cm up, {detail}"
+    if args.carry and ok:
+        ok, moved = carry(robot, name, arms, up[-1], stage)
+        detail += f"; {moved}"
+    stage("setting it down")
+    if higher:
+        robot.move(higher[::-1][1:] + [up[-1]], 2.0, "back down")
+    robot.move(short_of_table(down), 2.0, "lower")
+    dst.close_grippers(robot.node, 0.0, sides=arms)
+    robot.move(up[1:], 1.5, "back off")
+    time.sleep(1.0)
+    scored = score_hold(before, before[2] + height, truth(name), reported=ok)
+    detail = f"{detail} [doctor {scored['code']}]"
+    if ok and not scored["ok"]:
+        ok = False
+    return ("PASS" if ok else "FAIL"), f"{hands}, {detail}"
+
+
 def pick_one(robot, rec, q_park, name, args, rng):
     long_object = max(OBJECTS[name][1]) >= 0.2
     x = 0.22 + rng.uniform(-0.02, 0.03)
@@ -374,50 +578,26 @@ def pick_one(robot, rec, q_park, name, args, rng):
         if args.staggered and len(grasp.arms) == 2:
             return staggered(robot, stage, q_park, name, shape, grasp, before, args)
 
-        hands = "both hands" if len(grasp.arms) == 2 else f"the {grasp.arms[0]} hand"
-        arms = tuple(grasp.arms)
-        print(f"   grip with {hands} at " + ", ".join("(%.3f, %.3f, %.3f)" % tuple(p) for p in grasp.points), flush=True)
-        res, down = solve(robot.dual, q_park, grasp, np.linspace(HOVER, 0.0, 6))
-        if res > 0.01:
-            return "FAIL", f"out of reach (IK residual {res:.3f})"
-        up = down[::-1]          # lift straight back up the way the hands came down
-        dst.close_grippers(robot.node, 0.0, sides=arms)
-        stage(f"{hands} moving above it")
-        if not robot.move([down[0]], 6.0, "hover"):
-            return "FAIL", "did not reach the hover pose"
-        stage(f"{hands} going down")
-        if not robot.move(down[1:], 1.5, "descent"):
-            return "FAIL", "did not reach the grasp pose"
-        stage("gripping")
-        dst.close_grippers(robot.node, sides=arms)
-        time.sleep(2.0)
-        stage("lifting")
-        robot.move(up[1:], 2.0, "lift")
-        time.sleep(3.0)
-        rise = truth(name)[2] - before[2]
-        if rise < 0.05:
-            return "FAIL", f"not lifted (rose {1000 * rise:.0f} mm)"
-        print(f"   lifted {1000 * rise:.0f} mm, holding {args.hold:.0f} s", flush=True)
-        higher, extra = ([], 0.0) if args.no_raise else raise_path(robot.dual, up[-1], arms)
-        if higher:
-            stage("lifting higher, slowly")
-            robot.move(higher, 2.0, "raise")
-            time.sleep(2.0)
-        height = truth(name)[2] - before[2]
-        print(f"   holding {1000 * height:.0f} mm above where it lay ({1000 * extra:.0f} mm raised after the first lift)", flush=True)
-        stage(f"holding {100 * height:.0f} cm up with {hands}")
-        ok, detail = hold(robot, name, arms, args.hold)
-        detail = f"{100 * height:.0f} cm up, {detail}"
-        if args.carry and ok:
-            ok, moved = carry(robot, name, arms, up[-1], stage)
-            detail += f"; {moved}"
-        stage("setting it down")
-        if higher:
-            robot.move(higher[::-1][1:] + [up[-1]], 2.0, "back down")
-        robot.move(short_of_table(down), 2.0, "lower")
-        dst.close_grippers(robot.node, 0.0, sides=arms)
-        robot.move(up[1:], 1.5, "back off")
-        return ("PASS" if ok else "FAIL"), f"{hands}, {detail}"
+        first = attempt(robot, stage, q_park, name, grasp, before, args)
+        if first[0] == "PASS" or len(grasp.arms) != 2 or args.open_loop:
+            return first
+        for how in ("re-gripping", "handover"):
+            print(f"   {first[1]}; trying again: {how}", flush=True)
+            robot.move([q_park], 6.0, "park")
+            before = truth(name)
+            try:                                  # it may have moved: look again before touching it
+                shape = classify(segment(robot.points(), TABLE_Z), TABLE_Z)
+                grasp = plan_grasp(shape, TABLE_Z)
+            except ValueError as exc:
+                return "FAIL", f"{first[1]}; could not find it again ({exc})"
+            if len(grasp.arms) != 2:
+                return "FAIL", f"{first[1]}; no longer seen as a long object"
+            if how == "handover":
+                result, detail = staggered(robot, stage, q_park, name, shape, grasp, before, args)
+                return result, f"two-hand lift failed twice, handover: {detail}"
+            second = attempt(robot, stage, q_park, name, grasp, before, args)
+            if second[0] == "PASS":
+                return second[0], f"second grip: {second[1]}"
     finally:
         robot.move([q_park], 6.0, "park")
         if rec:
@@ -598,7 +778,11 @@ def main():
     ap.add_argument("--keep-both", action="store_true", help="with --staggered: keep both hands on it instead of the left letting go")
     ap.add_argument("--record-dir", default="", help="save camera frames and one GIF per object here (slows the sim)")
     ap.add_argument("--gripper", choices=list(GRIPPERS), default="onrobot_rg2")
+    ap.add_argument("--squeeze", type=float, default=1.5, help="after the grip settles, close once more at effort x this (1 = off)")
     ap.add_argument("--effort", type=float, default=40.0, help="gripper closing effort, N")
+    ap.add_argument("--joint-limits", default="", help="diagnostic: UR joint_limits.yaml for the sim, e.g. with scaled efforts")
+    ap.add_argument("--raise-max", type=float, default=0.04, help="extra height after the first lift, m; the left wrist loses a long bar above ~4 cm at its real torque limit")
+    ap.add_argument("--open-loop", action="store_true", help="two hands: lift blind as before, no levelling, re-grip or handover")
     args = ap.parse_args()
     if "all" in args.objects:
         args.objects = list(OBJECTS)
@@ -629,7 +813,8 @@ def main():
 
     try:
         start(["ros2", "launch", "ur_gazebo", "dual_ur.gazebo.launch.py", f"use_gazebo_gui:={'true' if args.gui else 'false'}",
-               "use_rviz:=false", "use_move_group:=false", f"gripper:={args.gripper}"], "dual_pick_sim.log")
+               "use_rviz:=false", "use_move_group:=false", f"gripper:={args.gripper}"]
+              + ([f"joint_limit_params:={args.joint_limits}"] if args.joint_limits else []), "dual_pick_sim.log")
         rclpy.init()
         node = Node("dual_pick")
         robot = Robot(node, dual)

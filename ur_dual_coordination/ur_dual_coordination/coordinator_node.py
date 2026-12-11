@@ -51,7 +51,9 @@ class DualCoordinator(Node):
     def __init__(self):
         super().__init__("dual_coordinator")
         self.declare_parameter("rate_hz", 50.0)
-        self.declare_parameter("command_horizon", 0.02)       # s; fixed time_from_start of each streamed point (0 scales it with the joint lag, which crawled at ~0.04 rad/s in simulation)
+        # 0 = scale time_from_start with joint lag (floor 0.05 s). A fixed 0.02 s used to override that
+        # floor and reintroduced the ~29 mm return shortfall; dual_sim_test uses 0.3 when forcing fixed.
+        self.declare_parameter("command_horizon", 0.0)
         self.declare_parameter("max_object_speed", 0.05)      # m/s along the object path
         self.declare_parameter("min_move_time", 1.5)          # s
         self.declare_parameter("arm_joints", list(ARM_JOINTS))  # joint-name suffixes of one arm, in order (other arms: set these)

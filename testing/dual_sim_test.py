@@ -756,7 +756,10 @@ def main():
             worst = 0.0
             target_pub.publish(msg)
             t0 = time.time()
-            while time.time() - t0 < (90 if args.pick else 14):
+            # Sideways/return used to stop 27–65 mm short under a hard 14 s wall;
+            # wait for the midpoint to arrive (2 mm) with a longer budget.
+            step_timeout = 90.0 if args.pick else 45.0
+            while time.time() - t0 < step_timeout:
                 rel = tool_pose("left").inverse() * tool_pose("right")
                 d = float(np.linalg.norm((rel0.inverse() * rel).translation))
                 worst = max(worst, d)
@@ -768,8 +771,8 @@ def main():
                     print("   %s t=%4.1f fingers L %.3f R %.3f | %s" % (name, time.time() - t0, JS.get("left_" + FINGER, float("nan")),
                           JS.get("right_" + FINGER, float("nan")), status["last"][:170]), flush=True)
                 time.sleep(0.1)
-                if args.pick and time.time() - t0 > 4 and np.linalg.norm(
-                        0.5 * (tool_pose("left").translation + tool_pose("right").translation) - goal) < 0.002:
+                mid_now = 0.5 * (tool_pose("left").translation + tool_pose("right").translation)
+                if time.time() - t0 > (4.0 if args.pick else 2.0) and np.linalg.norm(mid_now - goal) < 0.002:
                     break
             mid = 0.5 * (tool_pose("left").translation + tool_pose("right").translation)
             print("   coordinator status:", status["last"], flush=True)

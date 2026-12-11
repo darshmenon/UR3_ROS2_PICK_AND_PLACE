@@ -20,7 +20,9 @@ from ur_perception.pose6d import _circle_rms, _min_area_rect
 JAW_MAX = 0.075         # widest object the 2F-85 takes (85 mm opening)
 PAD_FLOOR = 0.022       # lowest pad centre above the table before the finger tips touch it
 TWO_HAND_MIN = 0.21     # shortest object with room for both hands
-SEP_MIN, SEP_MAX = 0.16, 0.24
+# Hands near the centre: a wide grip loads the UR3 wrist past its 12 Nm sim limit on a
+# long-bar raise. 14–16 cm still shares weight and cuts the lever arm further.
+SEP_MIN, SEP_MAX = 0.14, 0.16
 
 
 @dataclass
@@ -119,7 +121,8 @@ def plan_grasp(shape: Shape, table_z: float) -> Grasp:
     across = "any side (round)" if shape.kind in ("cylinder", "ball") else "its narrow side"
     where = f"fingers close on {across}, {100 * (z - table_z):.1f} cm above the table"
     if shape.length >= TWO_HAND_MIN:
-        sep = float(np.clip(shape.length - 0.07, SEP_MIN, SEP_MAX))
+        # Prefer closer than length-0.07: leave more overhang so wrists see less moment.
+        sep = float(np.clip(shape.length - 0.12, SEP_MIN, SEP_MAX))
         a = shape.axis if shape.axis[1] >= 0 else -shape.axis      # left arm takes the end with the larger y
         why = f"{size}: long enough for two hands, {100 * sep:.0f} cm apart around the centre of mass; {where}"
         return Grasp(["left", "right"], [mid + a * sep / 2, mid - a * sep / 2], jaw, why)
