@@ -325,8 +325,9 @@ def generate_launch_description():
 
     def _spawn_step(context, index=0, retries_left=_SPAWNER_MAX_RETRIES):
         if index >= len(_CONTROLLER_CHAIN):
-            # Chain done — spawn the inactive effort controller last, no retry
-            # chain needed after it (nothing depends on it at launch time).
+            # Chain done — spawn inactive forward-effort bridge. Cartesian impedance
+            # plugin is loaded on demand (cartesian_impedance.launch.py) so bringup
+            # is not blocked by Pinocchio/plugin load on a busy CM.
             return [_make_spawner("forward_command_controller_effort", inactive=True)]
 
         controller = _CONTROLLER_CHAIN[index]

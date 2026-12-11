@@ -25,7 +25,7 @@ Modes:
                      the detector's XY error vs Gazebo ground truth is recorded too.
                      If nothing is detected the trial falls back to the known XY and says
                      so in notes (counted as a perception miss).
-    --objects ...    subset of: cube_5cm tall_box cylinder_5cm cylinder_4cm ball_6cm (default: all but the ball)
+    --objects ...    subset of: cube_5cm tall_box cylinder_5cm cylinder_5cm_primitive cylinder_4cm ball_6cm (default: all but the ball)
 
 Grippers supported by ur.gazebo.launch.py: robotiq_2f_85, robotiq_2f_140,
 onrobot_rg2, onrobot_rg6, robotiq_hande, dh_ag95. The last two are wired into the launch
@@ -57,6 +57,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from object_success import judge  # noqa: E402
+from doctor_run import score_trial  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_GRIPPERS = ["robotiq_2f_85", "robotiq_2f_140", "onrobot_rg2", "onrobot_rg6"]
@@ -67,7 +68,10 @@ OBJECTS = {
     # cube spawns 2 cm above the table and settles: rest centre 1.08 -> top 1.105
     "cube_5cm":       dict(world="colored_blocks.world",         model="red_box",      top_z=0.105, height=0.05),
     "tall_box":       dict(world="colored_tall_box.world",       model="red_box",      top_z=0.145, height=0.09),
-    "cylinder_5cm":   dict(world="colored_cylinder.world",       model="red_cylinder", top_z=0.135, height=0.08),
+    # Default 5 cm cylinder uses the shrunk mesh collision (Bullet tip artefact fix). Primitive kept as cylinder_5cm_primitive.
+    "cylinder_5cm":   dict(world="colored_cylinder_mesh.world",  model="red_cylinder", top_z=0.135, height=0.08),
+    "cylinder_5cm_primitive": dict(world="colored_cylinder.world", model="red_cylinder", top_z=0.135, height=0.08),
+    "cylinder_5cm_mesh": dict(world="colored_cylinder_mesh.world", model="red_cylinder", top_z=0.135, height=0.08),  # alias of cylinder_5cm
     "cylinder_4cm":   dict(world="colored_small_cylinder.world", model="red_cylinder", top_z=0.115, height=0.06),
     # same red cylinder as cylinder_5cm but with five neighbours 6-10 cm away (clutter: MTC must plan around them)
     "clutter_cyl":    dict(world="colored_two_objects.world",     model="red_cylinder", top_z=0.135, height=0.08),
@@ -102,6 +106,22 @@ def object_yaw_deg():
             v = {k: float(x) for k, x in re.findall(r"(\w+):\s*(-?[\d.e+-]+)", q)}
             x, y, z, w = (v.get(k, 0.0) for k in "xyzw")
             return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+    return None
+
+
+def object_tilt_deg():
+    """Ground-truth tilt (deg) of OBJECT's body z axis from world up, or None. 0 = upright, 90 = lying on its side."""
+    try:
+        out = subprocess.run(["gz", "topic", "-e", "-n", "1", "-t", POSE_TOPIC],
+                             capture_output=True, text=True, timeout=10).stdout
+    except subprocess.TimeoutExpired:
+        return None
+    for block in out.split("pose {"):
+        if f'name: "{OBJECT}"' in block:
+            q = block.split("orientation {", 1)[-1].split("}", 1)[0]
+            v = {k: float(x) for k, x in re.findall(r"(\w+):\s*(-?[\d.e+-]+)", q)}
+            x, y = v.get("x", 0.0), v.get("y", 0.0)
+            return math.degrees(math.acos(max(-1.0, min(1.0, 1 - 2 * (x * x + y * y)))))
     return None
 
 
@@ -415,6 +435,7 @@ def run_trials(gripper, obj_name, top_z, trials, tol, node, ex, det=None, grasp_
         ex_xy = ex_z = float("nan")
         err_dx = err_dy = float("nan")
         success = False
+        doctor_code = "NO_OBJECT_POSE"
         if before is None or after is None:
             notes = (notes + "; " if notes else "") + "no gz pose"
         else:
@@ -428,6 +449,7 @@ def run_trials(gripper, obj_name, top_z, trials, tol, node, ex, det=None, grasp_
             # It must also rest at table height: not toppled, stacked or still in the gripper.
             verdict = judge(before, after, (tx, ty), tol, require_lift=False)
             success = verdict["success"]
+            doctor_code = score_trial(before, after, (tx, ty), tol, require_lift=False)["code"]
             if not moved:
                 notes = (notes + "; " if notes else "") + "object not moved"
             elif verdict["reason"] == "object not resting at table height":
@@ -435,7 +457,7 @@ def run_trials(gripper, obj_name, top_z, trials, tol, node, ex, det=None, grasp_
         rows.append(dict(gripper=gripper, object=obj_name, trial=t, executed=executed,
                          success=success, error_xy_m=ex_xy, error_z_m=ex_z, perception_error_xy_m=perc_err,
                          cycle_time_s=cycle, lifted_m=lifted, err_dx_m=err_dx, err_dy_m=err_dy,
-                         notes=notes))
+                         notes=notes, doctor_code=doctor_code))
         node.get_logger().info(f"{gripper}/{obj_name} trial {t}: {rows[-1]}")
         if recorder is not None:
             recorder.save(f"{gripper}_{obj_name}_t{t}", success)
@@ -455,9 +477,20 @@ def _picked(row):
     return "object not moved" not in row["notes"]
 
 
-def summarise(rows, grippers, objects):
-    """pick = object left its start spot; place = ended within tolerance (of those picked);
-    pick&place = both, i.e. the overall success rate. Rows keep the success value they were saved with."""
+def _upright(row):
+    """Object ended within REST_Z_TOL of its start height (standing, not toppled)."""
+    from object_success import REST_Z_TOL
+    ez = row.get("error_z_m")
+    return ez is not None and not math.isnan(ez) and abs(ez) < REST_Z_TOL
+
+
+def summarise(rows, grippers, objects, tol_m=0.02):
+    """pick = held and lifted; place = within tol of those picked; pick&place = overall success.
+    Also prints held/lifted, placed upright, and settled-within-tol stage counts.
+    Rows keep the success value they were saved with."""
+    print(f"\nsuccess criterion: xy within {tol_m * 1000:.0f} mm of place target after settle, "
+          f"object lifted >= {LIFT_MIN_M * 100:.0f} cm, resting height within 10 mm of start "
+          f"(Gazebo ground truth, not the robot report)")
     print(f"\n{'gripper':<16}{'object':<14}{'n':>3}{'pick':>7}{'place':>7}{'pick&place':>12}"
           f"{'xy mean mm':>12}{'xy std mm':>11}{'percep mm':>11}{'cycle s':>9}")
     for g in grippers:
@@ -466,6 +499,7 @@ def summarise(rows, grippers, objects):
             if not r:
                 continue
             picked = [x for x in r if _picked(x)]
+            upright = [x for x in r if _upright(x)]
             ok = [x for x in r if x["success"]]
             errs = [x["error_xy_m"] * 1000 for x in r if not math.isnan(x["error_xy_m"])]
             perc = [x["perception_error_xy_m"] * 1000 for x in r
@@ -477,6 +511,8 @@ def summarise(rows, grippers, objects):
             place = 100 * len(ok) / len(picked) if picked else float("nan")
             print(f"{g:<16}{o:<14}{len(r):>3}{100 * len(picked) / len(r):>6.0f}%{place:>6.0f}%"
                   f"{100 * len(ok) / len(r):>11.0f}%{mean:>12.1f}{std:>11.1f}{pmean:>11.1f}{cyc:>9.1f}")
+            print(f"{'':16}{'':14}    stages: held+lifted {len(picked)}/{len(r)}, "
+                  f"placed upright {len(upright)}/{len(r)}, within {tol_m * 1000:.0f} mm {len(ok)}/{len(r)}")
     print(f"\n{'gripper':<16}{'pick':>7}{'place':>7}{'pick&place':>12}")
     for g in grippers:
         r = [x for x in rows if x["gripper"] == g]
@@ -489,6 +525,15 @@ def summarise(rows, grippers, objects):
 
 def load_rows(path):
     return load_rows_from(list(csv.DictReader(open(path))))
+
+
+def _fieldnames(rows):
+    """Union of keys in first-seen order (skip rows lack doctor_code, trial rows have it)."""
+    seen = {}
+    for r in rows:
+        for k in r:
+            seen.setdefault(k, None)
+    return list(seen)
 
 
 def load_rows_from(rows):
@@ -574,10 +619,10 @@ def orchestrate(args):
                              notes="sim not ready")]
             all_rows += load_rows_from(rows)
     with open(out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=_fieldnames(all_rows), restval="")
         w.writeheader()
         w.writerows(all_rows)
-    summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects)
+    summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects, tol_m=args.tol)
     print(f"\nWrote {out}")
     if not trials_ran(all_rows):
         print("NO TRIALS RAN: every cell failed before its first trial (see the notes column); exiting 1")
@@ -625,7 +670,7 @@ def main():
     if args.summarise_csv:
         rows = [r for r in load_rows(args.summarise_csv) if r["trial"]]
         summarise(rows, list(dict.fromkeys(r["gripper"] for r in rows)),
-                  list(dict.fromkeys(r["object"] for r in rows)))
+                  list(dict.fromkeys(r["object"] for r in rows)), tol_m=args.tol)
         return
     if not args.child:
         return orchestrate(args)
@@ -697,10 +742,10 @@ def main():
                 all_rows += rows_for_cell
 
     with open(out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=_fieldnames(all_rows), restval="")
         w.writeheader()
         w.writerows(all_rows)
-    summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects)
+    summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects, tol_m=args.tol)
     print(f"\nWrote {out}")
     rclpy.shutdown()
 

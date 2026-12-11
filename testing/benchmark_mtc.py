@@ -28,12 +28,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark_grippers as bench  # noqa: E402
 from object_success import judge  # noqa: E402
+from doctor_run import score_trial  # noqa: E402
 from trial_trace import TrialTrace  # noqa: E402
 
 # moveit_config/config/initial_positions.yaml: pan, lift, elbow, wrist_1, wrist_2, wrist_3
 START_POSE = [-0.1, -1.6315, 0.0, 1.8251, 0.0, 1.2844]
 FIELDS = ["pipeline", "gripper", "object", "trial", "executed", "success", "error_xy_m", "error_z_m",
-          "perception_error_xy_m", "cycle_time_s", "lifted_m", "err_dx_m", "err_dy_m", "notes"]
+          "perception_error_xy_m", "cycle_time_s", "lifted_m", "err_dx_m", "err_dy_m", "notes", "finger_joint_max_rad", "tilt_deg", "doctor_code"]
 
 
 def launch_mtc(gripper, domain, attempts, startup, overrides=""):
@@ -191,6 +192,15 @@ def run_cell(args, g, name):
     threading.Thread(target=executor.spin, daemon=True).start()
     status = {"text": ""}
     node.create_subscription(String, "/mtc_bt/status", lambda m: status.update(text=m.data), 10)
+    # largest finger_joint angle seen during a trial = how far the gripper closed (graspdoc reads it to spot an empty grasp)
+    fing = {"max": None}
+
+    def _finger(m):
+        if "finger_joint" in m.name:
+            v = m.position[list(m.name).index("finger_joint")]
+            fing["max"] = v if fing["max"] is None else max(fing["max"], v)
+    from sensor_msgs.msg import JointState as _JS
+    node.create_subscription(_JS, "/joint_states", _finger, 50)
     client = node.create_client(Trigger, "/mtc_bt/run")
     # In clutter MTC picks whichever detected object its heuristic likes, not the one being scored. get_planning_scene_server
     # takes the detected object nearest a fresh /vlm/target_pose, so tell it where the red cylinder is (true start pose).
@@ -320,6 +330,7 @@ def run_cell(args, g, name):
             if demo is not None:
                 demo.start()
             t0 = time.time()
+            fing["max"] = None
             with bench.LiftWatcher() as watcher:
                 resp = None
                 busy_until = time.time() + 300      # the previous trial's retry loop can still be running
@@ -347,6 +358,7 @@ def run_cell(args, g, name):
             cycle = time.time() - t0
             time.sleep(args.score_settle)   # let the object settle (a cylinder can tip well after the release)
             after = bench.object_pose()
+            tilt = bench.object_tilt_deg()
             ex_xy = ex_z = err_dx = err_dy = tx = ty = float("nan")
             if before is not None and after is not None:
                 place_xy = overlay_place_xy(args.mtc_overrides)
@@ -358,6 +370,8 @@ def run_cell(args, g, name):
             # success comes from the object's true pose, whatever MTC reported
             verdict = judge(before, after, (tx, ty), args.tol, max_z=watcher.max_z, reported="SUCCESS" in status["text"])
             success = verdict["success"]
+            doctor_code = score_trial(before, after, (tx, ty), args.tol, max_z=watcher.max_z,
+                                      reported="SUCCESS" in status["text"])["code"]
             if before is None or after is None:
                 notes = (notes + "; " if notes else "") + "no gz pose"
             else:
@@ -376,7 +390,8 @@ def run_cell(args, g, name):
             rows.append(dict(pipeline="mtc", gripper=g, object=name, trial=t,
                              executed="SUCCESS" in status["text"], success=success, error_xy_m=ex_xy,
                              error_z_m=ex_z, perception_error_xy_m=float("nan"), cycle_time_s=cycle,
-                             lifted_m=lifted, err_dx_m=err_dx, err_dy_m=err_dy, notes=(notes + " | " if notes else "") + status["text"]))
+                             lifted_m=lifted, err_dx_m=err_dx, err_dy_m=err_dy, notes=(notes + " | " if notes else "") + status["text"],
+                             finger_joint_max_rad=fing["max"], tilt_deg=tilt, doctor_code=doctor_code))
             if recorder is not None:
                 recorder.save(f"mtc_{g}_{name}_t{t}", success)
             if demo is not None:
@@ -426,8 +441,9 @@ def main():
     ap.add_argument("--attempts", type=int, default=1, help="MTC attempts per trial (1 = no retries)")
     ap.add_argument("--tol", type=float, default=0.02)
     ap.add_argument("--domain", type=int, default=91)
-    ap.add_argument("--score-settle", type=float, default=2.0,
-                    help="seconds between the final MTC status and reading the object pose for scoring")
+    ap.add_argument("--score-settle", type=float, default=12.0,
+                    help="seconds between the final MTC status and reading the object pose for scoring "
+                         "(12 s so a post-release tip is scored as a topple, not a pass)")
     ap.add_argument("--settle", type=float, default=45.0, help="seconds after the sim launch")
     ap.add_argument("--max-load", type=float, default=8.0,
                     help="wait (up to 15 min) for the 1-minute load average to drop below this before each sim start; 0 disables")
@@ -504,11 +520,17 @@ def main():
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(all_rows)
-    bench.summarise([r for r in all_rows if r["trial"]], args.grippers, args.objects)
+    scored = [r for r in all_rows if r["trial"]]
+    bench.summarise(scored, args.grippers, args.objects, tol_m=args.tol)
+    codes = {}
+    for r in scored:
+        c = r.get("doctor_code") or "-"
+        codes[c] = codes.get(c, 0) + 1
+    print("doctor codes:", ", ".join(f"{k}={v}" for k, v in sorted(codes.items())))
     n_fs = sum(1 for r in all_rows if "FALSE SUCCESS" in str(r.get("notes", "")))
     if n_fs:
         print(f"\nFALSE SUCCESS trials (MTC reported success, the object pose disagrees): {n_fs} of {len(all_rows)}")
-    print(f"\nWrote {out}")
+    print(f"\nWrote {out}  (score-settle={args.score_settle:.0f}s, tol={args.tol * 1000:.0f}mm)")
     if not bench.trials_ran(all_rows):
         print("NO TRIALS RAN: MTC or the sim never came up for any cell (see the notes column); exiting 1")
         return 1

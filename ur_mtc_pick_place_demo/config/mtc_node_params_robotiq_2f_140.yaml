@@ -3,6 +3,8 @@ mtc_node:
   ros__parameters:
     # General parameters
     execute: true
+    # full = one MTC task; split = pick then place as two tasks (re-plans place from the live held state).
+    task_part: "full"
     max_solutions: 5   # was 50: planning kept searching for 50 solutions (1-3 min) before picking the best
     # A failed plan always runs to this limit (the default was 120 s, so a bad plan cost two minutes).
     planning_timeout: 45.0

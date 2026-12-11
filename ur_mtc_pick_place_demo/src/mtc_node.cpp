@@ -1056,8 +1056,34 @@ moveit::core::MoveItErrorCode MTCTaskNode::executeSolution(const mtc::SolutionBa
   }
 
   auto result = result_future.get();
+  // Log the ExecuteTaskSolution action result explicitly. execution_duration_monitoring is off in
+  // moveit_controllers*.yaml, so a stalled FollowJointTrajectory can still come back as SUCCESS here;
+  // the joint residual check below is what catches that. Do not turn monitoring on without a sim A/B.
+  {
+    double planned_s = 0.0;
+    size_t n_arm_pts = 0;
+    for (const auto& sub : solution_msg.sub_trajectory) {
+      const auto& jt = sub.trajectory.joint_trajectory;
+      if (jt.points.empty()) continue;
+      const auto& t = jt.points.back().time_from_start;
+      planned_s += static_cast<double>(t.sec) + 1e-9 * static_cast<double>(t.nanosec);
+      bool arm = false;
+      for (const auto& n : jt.joint_names) {
+        if (n.find("finger") == std::string::npos && n.find("knuckle") == std::string::npos) {
+          arm = true;
+          break;
+        }
+      }
+      if (arm) n_arm_pts += jt.points.size();
+    }
+    RCLCPP_INFO(this->get_logger(),
+                "ExecuteTaskSolution result: action_code=%d moveit_error=%d planned_duration=%.2fs arm_waypoints=%zu",
+                static_cast<int>(result.code), result.result ? result.result->error_code.val : -1, planned_s,
+                n_arm_pts);
+  }
   if (result.code != rclcpp_action::ResultCode::SUCCEEDED) {
-    RCLCPP_ERROR(this->get_logger(), "Goal was aborted or canceled");
+    RCLCPP_ERROR(this->get_logger(), "Goal was aborted or canceled (action_code=%d)",
+                 static_cast<int>(result.code));
   }
   if (result.result->error_code.val != moveit_msgs::msg::MoveItErrorCodes::SUCCESS) {
     return result.result->error_code;

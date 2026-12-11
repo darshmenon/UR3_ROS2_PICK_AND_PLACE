@@ -1,9 +1,11 @@
 # MTC parameters for the OnRobot RG6: the working Robotiq set (mtc_node_params.yaml) with the gripper-specific
+# Prefer task_part: "split" if a single full task fails place IK while held (place re-plans from the live state).
 # frame, joint and grasp offsets. The old OnRobot file used a fake fallback scene and a sideways grasp.
 mtc_node:
   ros__parameters:
     # General parameters
     execute: true
+    task_part: "full"
     max_solutions: 5   # was 50: planning kept searching for 50 solutions (1-3 min) before picking the best
     # A failed plan always runs to this limit (the default was 120 s, so a bad plan cost two minutes).
     planning_timeout: 45.0
@@ -137,14 +139,19 @@ mtc_node:
     # Straight down (pi) is the wrist singularity and the long RG6 body meets the
     # camera pole there, so KDL returns no grasp IK. The tilted pitches are the
     # same ladder the 2F-85 uses to get off that singularity.
-    grasp_pitches: [3.14159, 2.8, 2.6]
+    # Wider ladder: pi alone is wrist singularity + torso/camera-pole collisions for the long RG6.
+    # Extra mid pitches give KDL a chance when the object is close to the base (typical cylinder x~0.22-0.28).
+    grasp_pitches: [3.14159, 2.9, 2.8, 2.7, 2.6, 2.4]
     # Place on the pick table at the world's drop_zone (0.35, 0.20). z is the SURFACE height (table top,
     # 0.04 in base_link); mtc_node adds place_pose_z_offset_factor * object_height for the object centre.
     place_pose: [0.35, 0.20, 0.04, 0.0, 0.0, 0.0]
 
     # Motion planning (critical IK parameters)
-    approach_object_min_dist: 0.05
-    approach_object_max_dist: 0.3
+    # Longer approach than RG2 so the tall RG6 body clears torso_link / camera pole
+    # before the final drop-in. 0.08 still clipped torso on close cylinders (x~0.22–0.28);
+    # 0.12 gives the long body room to pivot in before the last Cartesian segment.
+    approach_object_min_dist: 0.12
+    approach_object_max_dist: 0.40
     lift_object_min_dist: 0.10
     lift_object_max_dist: 0.25
 

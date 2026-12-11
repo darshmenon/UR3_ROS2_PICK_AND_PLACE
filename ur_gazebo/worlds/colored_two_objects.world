@@ -220,7 +220,7 @@
       <link name="link">
         <collision name="collision">
           <geometry>
-            <cylinder><radius>0.025</radius><length>0.08</length></cylinder>
+            <mesh><uri>model://red_cylinder_mesh/meshes/prism64_10.stl</uri></mesh>
           </geometry>
           <surface>
             <friction>

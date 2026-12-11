@@ -41,6 +41,13 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from shape_msgs.msg import SolidPrimitive
 
+try:
+    import pytest
+    # Needs a live sim and has no pytest fixtures: run it as a script instead of through pytest.
+    pytestmark = pytest.mark.skip(reason="live-sim script: python3 testing/test_planners.py")
+except ImportError:
+    pass
+
 # Positions
 HOME_JOINTS = {
     "shoulder_pan_joint":  0.0,

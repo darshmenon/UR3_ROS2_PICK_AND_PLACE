@@ -124,10 +124,22 @@
       </collision>
     </link>
     <!-- The pad boxes below do not collide with the object (they sink 10+ mm into it), so the inner finger
-         mesh is the real contact surface: it needs the grip, not only the pad. -->
+         mesh is the real contact surface: it needs the grip, not only the pad.
+         Bullet-featherstone uses the first collision's friction per link; torsional matches the 2F-85 value. -->
     <gazebo reference="${prefix}${fingerprefix}_inner_finger">
       <mu1>2.0</mu1>
       <mu2>2.0</mu2>
+      <collision>
+        <surface>
+          <friction>
+            <torsional>
+              <coefficient>0.456</coefficient>
+              <use_patch_radius>true</use_patch_radius>
+              <patch_radius>0.05</patch_radius>
+            </torsional>
+          </friction>
+        </surface>
+      </collision>
     </gazebo>
   </xacro:macro>
 
