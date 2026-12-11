@@ -18,6 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+sys.modules["triton"] = None   # the system triton package segfaults on import when torch builds an optimizer
+
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 

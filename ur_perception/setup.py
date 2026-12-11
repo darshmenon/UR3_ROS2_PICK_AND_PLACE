@@ -25,6 +25,7 @@ setup(
             'object_detector_node = ur_perception.object_detector_node:main',
             'pose_to_scene_node = ur_perception.pose_to_scene_node:main',
             'label_target_node = ur_perception.label_target_node:main',
+            'scene_audit_node = ur_perception.scene_audit_node:main',
         ],
     },
 )
