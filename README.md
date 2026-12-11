@@ -421,6 +421,10 @@ Use `arm_controller` for MoveIt. For contact/compliance prefer `cartesian_impeda
 
 **Admittance, payload and rotation** (`admittance_node`, `payload_node`): the admittance node moves a target pose to hold a set force (defaults `max_speed` 0.02, damping 150; `rotational:=true` also turns the tool from the moment). `payload_node` estimates payload mass and centre of mass from the wrench at rest at two or more tool orientations and publishes a compensated wrench. Status: checked offline and in MuJoCo only (`testing/mujoco_admittance_loop.py`, `testing/mujoco_payload_estimate.py`); not verified in Gazebo, because effort readback there does not hold the arm. See `ur_force_control/README.md`.
 
+<img src="assets/gifs/admittance_press_mujoco.gif" alt="UR3 pressing a wall at 5 N with the admittance controller in MuJoCo" width="560">
+
+*MuJoCo, not Gazebo: the tool presses a spring wall (20 kN/m) and settles at 5.6 N against a 5 N target; the estimate reads 5.0 N. MP4: `assets/gifs/admittance_press_mujoco.mp4`.*
+
 **Peg in hole (Cartesian impedance + spiral search)** — the UR3 holds a peg above a hole in headless Gazebo and pushes it in with compliant control. When the peg lands on the top face (axial force up, depth ~0), the task node runs a spiral search around the nominal hole until the peg drops in (`hole_found`: axial force low and depth > 3 mm). Control law and spiral are in `ur_force_control/admittance.py`.
 
 <table>

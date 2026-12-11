@@ -26,7 +26,7 @@ Panels:
     Experimental: false
     Name: Time
     SyncMode: 0
-    SyncSource: PointCloud2
+    SyncSource: ""
   - Class: moveit_task_constructor/Motion Planning Tasks
     Global Settings:
       Task View Settings:
@@ -46,7 +46,7 @@ Panels:
         - 0
       solutions_view_columns: ~
       tasks_view_columns:
-        - 243
+        - 257
         - 57
         - 57
         - 57
@@ -834,10 +834,6 @@ Visualization Manager:
       Markers:
         All at once?: false
         Value: true
-        approach_object: true
-        lift_object: true
-        lower_object: true
-        retreat: true
       Name: Motion Planning Tasks
       Robot:
         Fixed Robot Color: 150; 50; 150
@@ -1064,7 +1060,7 @@ Visualization Manager:
       State Display Time: 0.05 s
       Task Solution Topic: /solution
       Tasks:
-        pick_place_task: 5
+        {}
       Trail Step Size: 1
       Value: true
   Enabled: true
@@ -1113,7 +1109,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 1.6959428787231445
+      Distance: 3.437596082687378
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1

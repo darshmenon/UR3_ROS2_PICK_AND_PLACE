@@ -108,3 +108,8 @@ So the artefact appears on the cylinders only. Cylinders that fell often also le
 
 ## Before filing upstream
 Reduce to a single self-contained SDF file, retest on the latest gz-physics release, search the gazebosim/gz-physics issues again, and include a pose-versus-time plot.
+
+## Mesh worlds in-tree (2026-12-10, uncommitted)
+- `colored_cylinder_mesh.world` + `models/red_cylinder_mesh/` — default for benchmark `cylinder_5cm` (alias `cylinder_5cm_mesh`).
+- `cylinder_5cm_primitive` still points at `colored_cylinder.world` (primitive collision).
+- `colored_two_objects.world` and `colored_small_cylinder.world` use the mesh too (`red_cylinder_mesh_small` for r 20 mm).
