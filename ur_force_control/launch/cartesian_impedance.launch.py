@@ -9,7 +9,8 @@ Optional in-loop admittance (no separate admittance_node):
   ros2 launch ur_force_control cartesian_impedance.launch.py enable_admittance:=true
 """
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 
 
@@ -36,13 +37,16 @@ def _switch(context, *args, **kwargs):
     cmds.append(ExecuteProcess(
         cmd=[
             "ros2", "control", "switch_controllers",
-            "--deactivate", "arm_controller",
-            "--deactivate", "forward_command_controller_effort",
+            # One flag: a repeated --deactivate replaces the earlier list.
+            "--deactivate", "arm_controller", "forward_command_controller_effort",
             "--activate", "cartesian_impedance_controller",
         ],
         output="screen",
     ))
-    return cmds
+    # Run one after another: the switch fails if the controller is not loaded yet.
+    chain = [RegisterEventHandler(OnProcessExit(target_action=prev, on_exit=[nxt]))
+             for prev, nxt in zip(cmds[:-1], cmds[1:])]
+    return chain + [cmds[0]]
 
 
 def generate_launch_description():

@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Log planning-scene audit warnings (see scene_audit.py) from /monitored_planning_scene.
+"""Log planning-scene audit warnings (see scene_audit.py) from /get_planning_scene.
 
-Not run live yet: written from the message definitions, check topic and frame names in the sim.
+The service gives the full scene; /monitored_planning_scene carries partial diffs.
 """
 import rclpy
 from rclpy.node import Node
 from rclpy.time import Time
-from moveit_msgs.msg import PlanningScene
+from moveit_msgs.msg import PlanningSceneComponents
+from moveit_msgs.srv import GetPlanningScene
 from tf2_ros import Buffer, TransformListener
 
-from ur_perception.scene_audit import audit
+from ur_perception.scene_audit import audit, compose
 
 SHAPES = {1: "box", 2: "sphere", 3: "cylinder"}  # SolidPrimitive BOX, SPHERE, CYLINDER
+
+
+def _pose(p, q):
+    return (p.x, p.y, p.z), (q.x, q.y, q.z, q.w)
 
 
 class SceneAuditNode(Node):
@@ -26,13 +31,10 @@ class SceneAuditNode(Node):
         self.declare_parameter("period", 2.0)
         self.buf = Buffer()
         self.tfl = TransformListener(self.buf, self)
-        self.scene = None
+        self.pending = None
         self.last = set()
-        self.create_subscription(PlanningScene, "/monitored_planning_scene", self._on_scene, 1)
+        self.cli = self.create_client(GetPlanningScene, "/get_planning_scene")
         self.create_timer(self.get_parameter("period").value, self._tick)
-
-    def _on_scene(self, msg):
-        self.scene = msg
 
     def _points(self):
         wf = self.get_parameter("world_frame").value
@@ -46,19 +48,41 @@ class SceneAuditNode(Node):
         return pts
 
     def _tick(self):
-        if self.scene is None:
+        if not self.cli.service_is_ready() or (self.pending and not self.pending.done()):
             return
+        req = GetPlanningScene.Request()
+        req.components.components = (PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
+                                     | PlanningSceneComponents.ROBOT_STATE_ATTACHED_OBJECTS)
+        self.pending = self.cli.call_async(req)
+        self.pending.add_done_callback(lambda f: self._check(f.result().scene))
+
+    def _frame_pose(self, frame):
+        """Pose of a frame in world_frame, or None if TF does not have it."""
+        wf = self.get_parameter("world_frame").value
+        if not frame or frame == wf:
+            return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)
+        try:
+            t = self.buf.lookup_transform(wf, frame, Time()).transform
+        except Exception:
+            return None
+        return _pose(t.translation, t.rotation)
+
+    def _check(self, scene):
         pts = self._points()
         if not pts:
             return
         world = []
-        for co in self.scene.world.collision_objects:
-            if not co.primitives:
+        for co in scene.world.collision_objects:
+            base = self._frame_pose(co.header.frame_id)
+            if base is None:
+                self.get_logger().warn(f"[scene-audit] no TF for {co.header.frame_id}, skipping {co.id}")
                 continue
-            p, pose = co.primitives[0], co.pose
-            world.append(dict(id=co.id, centre=(pose.position.x, pose.position.y, pose.position.z),
-                              shape=SHAPES.get(p.type, "box"), dims=list(p.dimensions)))
-        attached = [a.object.id for a in self.scene.robot_state.attached_collision_objects]
+            base = compose(base, _pose(co.pose.position, co.pose.orientation))
+            for prim, pose in zip(co.primitives, co.primitive_poses):
+                centre, _ = compose(base, _pose(pose.position, pose.orientation))
+                world.append(dict(id=co.id, centre=tuple(centre),
+                                  shape=SHAPES.get(prim.type, "box"), dims=list(prim.dimensions)))
+        attached = [a.object.id for a in scene.robot_state.attached_collision_objects]
         tz = self.get_parameter("table_z").value
         res = audit(world, attached, pts, self.get_parameter("link_radius").value,
                     None if tz != tz else tz)

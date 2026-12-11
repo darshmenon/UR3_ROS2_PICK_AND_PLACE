@@ -178,11 +178,19 @@ public:
                    .normalized()
                    .toRotationMatrix();
         target_set_ = true;
+        target_streamed_ = true;
         last_target_sec_ = get_node()->now().seconds();
-        if (enable_admittance_ && !adm_started_) {
-          adm_.reset({x_des_(0), x_des_(1), x_des_(2)});
+        if (enable_adm_flag_.load()) {
+          if (!adm_started_) {
+            adm_.reset({x_des_(0), x_des_(1), x_des_(2)});
+            adm_started_ = true;
+          } else {
+            // Move the equilibrium with the target, keeping the compliance offset.
+            for (int i = 0; i < 3; ++i) {
+              adm_.pos[i] += x_des_(i) - x_ref_(i);
+            }
+          }
           x_ref_ = x_des_;
-          adm_started_ = true;
         }
       });
 
@@ -225,8 +233,8 @@ public:
         x_des_ = x_;
         R_des_ = R_;
         target_set_ = true;
-        last_target_sec_ = get_node()->now().seconds();
-        if (enable_admittance_) {
+        target_streamed_ = false;
+        if (enable_adm_flag_.load()) {
           adm_.reset({x_(0), x_(1), x_(2)});
           x_ref_ = x_;
           adm_started_ = true;
@@ -262,6 +270,7 @@ public:
   {
     std::lock_guard<std::mutex> lk(mtx_);
     target_set_ = false;
+    target_streamed_ = false;
     have_tip_ = false;
     adm_started_ = false;
     qd_filt_ready_ = false;
@@ -282,7 +291,7 @@ public:
   controller_interface::return_type update(
     const rclcpp::Time & time, const rclcpp::Duration & period) override
   {
-    if (!model_ready_ || command_interfaces_.size() != 6 || state_interfaces_.size() != 12) {
+    if (!model_ready_.load() || command_interfaces_.size() != 6 || state_interfaces_.size() != 12) {
       return controller_interface::return_type::OK;
     }
 
@@ -292,7 +301,6 @@ public:
     Eigen::Vector3d x_des;
     Eigen::Matrix3d R_des;
     bool target_set = false;
-    double last_target = 0.0;
     Eigen::Vector3d force = Eigen::Vector3d::Zero();
     double last_wrench = 0.0;
     bool adm_ok = false;
@@ -309,7 +317,6 @@ public:
       x_des = x_des_;
       R_des = R_des_;
       target_set = target_set_;
-      last_target = last_target_sec_;
       force = force_;
       last_wrench = last_wrench_sec_;
       enable_admittance_ = enable_adm_flag_.load();
@@ -361,12 +368,25 @@ public:
           x_des_ = x;
           R_des_ = R;
           target_set_ = true;
-          last_target_sec_ = now_sec;
           // First tick: hold only (gravity + soft impedance at current tip).
           target_set = true;
           x_des = x;
           R_des = R;
-          last_target = now_sec;
+        }
+        // A stopped target stream latches the current tip once, so the spring still holds.
+        if (target_streamed_ && target_timeout_s_ > 0.0 &&
+          (now_sec - last_target_sec_) > target_timeout_s_)
+        {
+          target_streamed_ = false;
+          if (!enable_admittance_) {
+            x_des_ = x;
+            R_des_ = R;
+            x_des = x;
+            R_des = R;
+          }
+        }
+        if (!enable_admittance_) {
+          adm_started_ = false;
         }
         if (enable_admittance_ && !adm_started_) {
           adm_.reset({x(0), x(1), x(2)});
@@ -375,14 +395,6 @@ public:
         }
         adm_ok = enable_admittance_ && adm_started_;
       }
-    }
-
-    // Stale target -> freeze at current tip (do not chase an old setpoint).
-    if (target_timeout_s_ > 0.0 && last_target > 0.0 &&
-      (now_sec - last_target) > target_timeout_s_)
-    {
-      x_des = x;
-      R_des = R;
     }
 
     // In-loop admittance: wrench moves the translational target; orientation stays R_des.
@@ -460,7 +472,7 @@ private:
   void onDescription(const std::string & urdf)
   {
     std::lock_guard<std::mutex> lk(mtx_);
-    if (model_ready_) {
+    if (model_ready_.load()) {
       return;
     }
     try {
@@ -477,7 +489,7 @@ private:
           return;
         }
       }
-      model_ready_ = true;
+      model_ready_.store(true);
       RCLCPP_INFO(
         get_node()->get_logger(), "model ready nq=%d nv=%d tip=%s", model_.nq, model_.nv,
         tip_frame_.c_str());
@@ -503,14 +515,15 @@ private:
   pinocchio::Model model_;
   pinocchio::Data data_;
   pinocchio::FrameIndex tip_id_{0};
-  bool model_ready_{false};
+  // Set once, after model_/data_ are built; update() reads them only after seeing it.
+  std::atomic<bool> model_ready_{false};
 
   std::mutex mtx_;
   Eigen::Vector3d x_des_{Eigen::Vector3d::Zero()}, x_{Eigen::Vector3d::Zero()};
   Eigen::Vector3d x_ref_{Eigen::Vector3d::Zero()};
   Eigen::Matrix3d R_des_{Eigen::Matrix3d::Identity()}, R_{Eigen::Matrix3d::Identity()};
   Eigen::Vector3d force_{Eigen::Vector3d::Zero()};
-  bool target_set_{false}, have_tip_{false}, adm_started_{false};
+  bool target_set_{false}, target_streamed_{false}, have_tip_{false}, adm_started_{false};
   double last_target_sec_{0.0}, last_wrench_sec_{0.0};
 
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr description_sub_;

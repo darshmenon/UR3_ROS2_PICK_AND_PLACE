@@ -16,6 +16,7 @@ install(PROGRAMS
   ur_perception/reconstruct_sweep_node.py
   ur_perception/ply_viewer_node.py
   ur_perception/policy_visualizer_node.py
+  ur_perception/scene_audit_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

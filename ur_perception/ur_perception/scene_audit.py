@@ -24,6 +24,27 @@ def seg_point_distance(a, b, p) -> float:
     return float(np.linalg.norm(p - (a + t * ab)))
 
 
+def compose(parent, child):
+    """Compose two poses given as (position xyz, quaternion xyzw): parent * child."""
+    (pp, pq), (cp, cq) = parent, child
+    pp, cp = np.asarray(pp, float), np.asarray(cp, float)
+    (x1, y1, z1, w1), (x2, y2, z2, w2) = (_unit(pq), _unit(cq))
+    u = np.array([x1, y1, z1])
+    pos = pp + cp + 2 * np.cross(u, np.cross(u, cp) + w1 * cp)
+    quat = (w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2)
+    return pos, quat
+
+
+def _unit(q):
+    """Normalise a quaternion; an all-zero one (unset message field) means identity."""
+    q = np.asarray(q, float)
+    n = float(np.linalg.norm(q))
+    return (0.0, 0.0, 0.0, 1.0) if n < 1e-9 else tuple(q / n)
+
+
 def bounding_radius(shape_type: str, dims) -> float:
     """Half-diagonal of the primitive. shape_type: box (x,y,z), cylinder (h,r), sphere (r)."""
     if shape_type == "box":

@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ur_perception"))
-from ur_perception.scene_audit import audit, bounding_radius, seg_point_distance  # noqa: E402
+from ur_perception.scene_audit import audit, bounding_radius, compose, seg_point_distance  # noqa: E402
 
 ARM = [(0, 0, 0), (0, 0, 0.15), (0.2, 0, 0.3), (0.4, 0, 0.3)]
 
@@ -36,3 +36,10 @@ def test_duplicate_and_below_table():
 def test_support_box_not_below_table():
     w = [box("table", (0.5, 0.3, 0.0), is_support=True)]
     assert audit(w, [], ARM, table_z=0.05) == []
+
+
+def test_compose_rotates_child():
+    s = 0.5 ** 0.5
+    pos, quat = compose(((1, 0, 0), (0, 0, s, s)), ((0.2, 0, 0), (0, 0, 0, 0)))
+    assert all(abs(a - b) < 1e-9 for a, b in zip(pos, (1, 0.2, 0)))
+    assert all(abs(a - b) < 1e-9 for a, b in zip(quat, (0, 0, s, s)))

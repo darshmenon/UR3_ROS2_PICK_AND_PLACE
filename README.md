@@ -415,7 +415,7 @@ ros2 launch ur_force_control cartesian_impedance.launch.py
 ros2 launch ur_force_control joint_impedance.launch.py
 ros2 control switch_controllers --deactivate arm_controller --activate forward_command_controller_effort
 ros2 topic pub --once /joint_impedance_controller/target_positions std_msgs/msg/Float64MultiArray "{data: [0.0, -1.57, 1.57, 0.0, 1.57, 0.0]}"
-ros2 control switch_controllers --deactivate forward_command_controller_effort --deactivate cartesian_impedance_controller --activate arm_controller
+ros2 control switch_controllers --deactivate forward_command_controller_effort cartesian_impedance_controller --activate arm_controller
 ```
 Use `arm_controller` for MoveIt. For contact/compliance prefer `cartesian_impedance_controller` (plugin). Joint impedance still uses `forward_command_controller_effort` + `/joint_impedance_controller/hold_current_pose`.
 
