@@ -1085,6 +1085,11 @@ moveit::core::MoveItErrorCode MTCTaskNode::executeSolution(const mtc::SolutionBa
     RCLCPP_ERROR(this->get_logger(), "Goal was aborted or canceled (action_code=%d)",
                  static_cast<int>(result.code));
   }
+  if (!result.result) {
+    // Rejected, canceled or aborted without a payload: report failure instead of dereferencing null.
+    error_code.val = moveit_msgs::msg::MoveItErrorCodes::FAILURE;
+    return error_code;
+  }
   if (result.result->error_code.val != moveit_msgs::msg::MoveItErrorCodes::SUCCESS) {
     return result.result->error_code;
   }
