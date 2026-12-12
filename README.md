@@ -390,42 +390,41 @@ python3 testing/plot_rl_run_comparison.py
 
 ## Force Control / Compliant Grasping (`ur_force_control`)
 
-**Gripper contact** — monitors `finger_joint` effort to stop before crushing:
+**Gripper contact.** Watches `finger_joint` effort and stops before crushing.
 
 ```bash
 ros2 launch ur_force_control ft_monitor.launch.py
 ```
-`/ft/finger_effort` (effort), `/ft/contact_detected` (bool), service `/ft/compliant_close`. Also via `MotionExecutor.compliant_close_gripper()` / `.compliant_pick()`.
+Topics `/ft/finger_effort`, `/ft/contact_detected`; service `/ft/compliant_close`. Also `MotionExecutor.compliant_close_gripper()` and `.compliant_pick()`.
 
-**Arm-level wrench estimation** (no F/T sensor — inferred from joint effort via `F ≈ pinv_damped(Jᵀ)·τ_ext`, gravity via Pinocchio):
+**Wrench estimate (no F/T sensor).** `F ≈ pinv_damped(Jᵀ)·τ_ext` from joint effort, gravity from Pinocchio.
 
 ```bash
 ros2 launch ur_force_control wrench_estimator.launch.py
 ros2 topic echo /ft/estimated_wrench
 ros2 service call /ft/zero_wrench std_srvs/srv/Trigger {}
 ```
-Params: `force_threshold_n` (15.0), `damping_lambda` (0.05). Note: `/joint_states` effort readback doesn't reliably track commanded torque, so absolute wrench values aren't trustworthy yet — relative/contact detection is fine.
+Params: `force_threshold_n` (15.0), `damping_lambda` (0.05). Gazebo effort readback does not track commanded torque, so use the estimate for contact detection, not absolute force.
 
-**Joint impedance control** (torque mode, `τ = K(q_des−q) − D·q̇ + g(q)`):
+**Impedance control.** Use the Cartesian impedance plugin (effort in the controller-manager loop at 500 Hz). Joint impedance (`τ = K(q_des−q) − D·q̇ + g(q)`) is legacy and needs the effort bridge.
 
 ```bash
-# Preferred: Cartesian impedance plugin (effort in the CM loop @ 500 Hz)
 ros2 launch ur_force_control cartesian_impedance.launch.py
-# Legacy joint impedance still needs the forward-effort bridge:
+# legacy joint impedance
 ros2 launch ur_force_control joint_impedance.launch.py
 ros2 control switch_controllers --deactivate arm_controller --activate forward_command_controller_effort
 ros2 topic pub --once /joint_impedance_controller/target_positions std_msgs/msg/Float64MultiArray "{data: [0.0, -1.57, 1.57, 0.0, 1.57, 0.0]}"
 ros2 control switch_controllers --deactivate forward_command_controller_effort cartesian_impedance_controller --activate arm_controller
 ```
-Use `arm_controller` for MoveIt. For contact/compliance prefer `cartesian_impedance_controller` (plugin). Joint impedance still uses `forward_command_controller_effort` + `/joint_impedance_controller/hold_current_pose`.
+Use `arm_controller` for MoveIt. Joint impedance holds pose via `/joint_impedance_controller/hold_current_pose`.
 
-**Admittance, payload and rotation** (`admittance_node`, `payload_node`): the admittance node moves a target pose to hold a set force (defaults `max_speed` 0.02, damping 150; `rotational:=true` also turns the tool from the moment). `payload_node` estimates payload mass and centre of mass from the wrench at rest at two or more tool orientations and publishes a compensated wrench. Status: checked offline and in MuJoCo only (`testing/mujoco_admittance_loop.py`, `testing/mujoco_payload_estimate.py`); not verified in Gazebo, because effort readback there does not hold the arm. See `ur_force_control/README.md`.
+**Admittance and payload.** `admittance_node` moves a target pose to hold a set force (defaults `max_speed` 0.02, damping 150; `rotational:=true` also turns the tool from the moment). `payload_node` estimates payload mass and centre of mass from the wrench at rest in two or more orientations and publishes a compensated wrench. Checked offline and in MuJoCo only (`testing/mujoco_admittance_loop.py`, `testing/mujoco_payload_estimate.py`), not in Gazebo. Details and analysis figures: `ur_force_control/README.md`.
 
 <img src="assets/gifs/admittance_press_mujoco.gif" alt="UR3 pressing a wall at 5 N with the admittance controller in MuJoCo" width="560">
 
-*MuJoCo, not Gazebo: the tool presses a spring wall (20 kN/m) and settles at 5.6 N against a 5 N target; the estimate reads 5.0 N. MP4: `assets/gifs/admittance_press_mujoco.mp4`.*
+*MuJoCo, not Gazebo: a 20 kN/m wall, settles at 5.6 N against a 5 N target; the estimate reads 5.0 N. MP4: `assets/gifs/admittance_press_mujoco.mp4`.*
 
-**Peg in hole (Cartesian impedance + spiral search)** — the UR3 holds a peg above a hole in headless Gazebo and pushes it in with compliant control. When the peg lands on the top face (axial force up, depth ~0), the task node runs a spiral search around the nominal hole until the peg drops in (`hole_found`: axial force low and depth > 3 mm). Control law and spiral are in `ur_force_control/admittance.py`.
+**Peg in hole (Cartesian impedance + spiral search).** In headless Gazebo the UR3 holds a peg over a hole and pushes it in. If the peg lands on the top face (axial force up, depth about 0), the task node spirals around the nominal hole until `hole_found` (axial force low, depth > 3 mm). Control law and spiral: `ur_force_control/admittance.py`.
 
 <table>
   <tr>
@@ -441,12 +440,12 @@ Use `arm_controller` for MoveIt. For contact/compliance prefer `cartesian_impeda
 | Jammed (no search) | 4 mm | stuck at 1 mm depth | 21.6 N |
 | Spiral search | 4 mm | inserted 27 mm in ~14 s | 3.6 N while searching |
 
-Force plots: `assets/gifs/peg_in_hole_ur3*_forces.png`, raw data in the matching `.csv` (position, depth, lateral/axial force, mode, rotation error).
+Force plots are `assets/gifs/peg_in_hole_ur3*_forces.png`, with raw data in the matching `.csv`.
 
 ```bash
 python3 ur_force_control/scripts/record_peg_in_hole.py --out assets/gifs/peg_in_hole_ur3_spiral.gif --offset-x 0.004 --search
 ```
-Starts the sim headless, films the close-up camera, and writes the GIF, CSV and force plot. The wrench is estimated from joint effort, so forces are relative, not calibrated.
+Runs the sim headless, films the close-up camera, and writes the GIF, CSV and force plot. Forces come from the joint-effort estimate, so they are relative, not calibrated.
 
 ---
 
