@@ -8,6 +8,8 @@ ament_python_install_package(${PROJECT_NAME})
 
 install(PROGRAMS
   ur_visual_servo/servo_node.py
+  ur_visual_servo/marker_servo_node.py
+  ur_visual_servo/dual_marker_servo_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

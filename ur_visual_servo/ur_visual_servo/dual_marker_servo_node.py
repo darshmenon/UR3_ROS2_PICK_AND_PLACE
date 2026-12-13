@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Two UR3 arms, each servoing to its own ArUco marker from its own wrist camera, with arrival sync.
+
+Per arm: image -> marker pose -> shared frame (TF) -> Kalman filter -> PBVS -> damped least-squares step ->
+/<side>_arm_controller/joint_trajectory. DualServo makes both arms arrive together and slows them when the two
+tool tips get close.
+
+Params: base_frame (shared TF frame), left/right_marker_id, marker_size, hover_offset_z, left/right_marker_guess
+([x,y,z] in base_frame, used for the initial look-down pose), grasp_offset_z, tool_heading, look_height, tcp_offset_xyz, min_tip_distance
+Services: /dual_marker_servo/look_down, /start, /descend, /stop   Topic: /dual_marker_servo/status
+"""
+import os
+import time
+
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):   # tiny matrices: BLAS threads only burn CPU
+    os.environ.setdefault(_v, "1")
+
+import numpy as np
+import rclpy
+import tf2_ros
+from builtin_interfaces.msg import Duration
+from cv_bridge import CvBridge
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import CameraInfo, Image, JointState
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+
+from ur_visual_servo import ur3_kinematics as kin
+from ur_visual_servo.dual_servo import ArmModel, ArmServo, DualServo
+from ur_visual_servo.marker_pose import detect_marker_poses
+from ur_visual_servo.marker_servo_node import _tf_to_matrix
+from ur_visual_servo.pbvs import rotation_error
+
+SENSOR_QOS = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
+SIDES = ("left", "right")
+
+
+class DualMarkerServoNode(Node):
+    def __init__(self):
+        super().__init__("dual_marker_servo_node")
+        p = self.declare_parameter
+        p("base_frame", "dual_mount"); p("left_marker_id", 0); p("right_marker_id", 1); p("marker_size", 0.10)
+        p("hover_offset_z", 0.20); p("look_height", 0.30); p("tcp_offset_xyz", [0.0, 0.0, 0.145])
+        p("left_marker_guess", [0.30, 0.20, 1.056]); p("right_marker_guess", [0.30, -0.20, 1.056])
+        p("grasp_offset_z", -0.03); p("left_tool_yaw", 0.0); p("right_tool_yaw", 0.0); p("tool_heading", 99.0); p("hold_orientation", True); p("min_tip_distance", 0.12); p("rate_hz", 20.0); p("lost_timeout_s", 6.0)
+        g = lambda n: self.get_parameter(n).value
+        self.base = str(g("base_frame")); self.size = float(g("marker_size")); self.hover = float(g("hover_offset_z"))
+        self.look_h = float(g("look_height")); self.tcp = np.array(g("tcp_offset_xyz"), dtype=float)
+        self.ids = {"left": int(g("left_marker_id")), "right": int(g("right_marker_id"))}
+        self.guess = {"left": np.array(g("left_marker_guess"), dtype=float), "right": np.array(g("right_marker_guess"), dtype=float)}
+        self.d_thr = float(g("min_tip_distance")); self.lost_timeout = float(g("lost_timeout_s"))
+        self.dt = 1.0 / float(g("rate_hz"))
+
+        self.q = {s: None for s in SIDES}
+        self.K = {s: None for s in SIDES}
+        self.dist = {s: None for s in SIDES}
+        self.cal = {s: None for s in SIDES}       # (R, t): shared frame <- DH base frame
+        self.seen = {s: 0.0 for s in SIDES}
+        self.servo = None
+        self.active = False
+        self.last = time.monotonic()
+        self.bridge = CvBridge()
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.pubs = {s: self.create_publisher(JointTrajectory, f"/{s}_arm_controller/joint_trajectory", 10) for s in SIDES}
+        self.status = self.create_publisher(String, "/dual_marker_servo/status", 10)
+        self.create_subscription(JointState, "/joint_states", self._js, SENSOR_QOS)
+        for s in SIDES:
+            self.create_subscription(CameraInfo, f"/{s}_camera_wrist/camera_info", lambda m, s=s: self._info(s, m), SENSOR_QOS)
+            self.create_subscription(Image, f"/{s}_camera_wrist/color/image_raw", lambda m, s=s: self._img(s, m), SENSOR_QOS)
+        self.create_service(Trigger, "/dual_marker_servo/look_down", self._look)
+        self.create_service(Trigger, "/dual_marker_servo/start", self._start)
+        self.create_service(Trigger, "/dual_marker_servo/stop", self._stop)
+        self.create_service(Trigger, "/dual_marker_servo/descend", self._descend)
+        self.create_timer(self.dt, self._tick)
+        self.get_logger().info("dual marker servo ready")
+
+    def _say(self, t):
+        self.status.publish(String(data=t))
+
+    def _js(self, msg):
+        pos = dict(zip(msg.name, msg.position))
+        for s in SIDES:
+            names = [f"{s}_{j}" for j in kin.JOINT_NAMES]
+            if all(n in pos for n in names):
+                self.q[s] = np.array([pos[n] for n in names])
+
+    def _info(self, s, msg):
+        self.K[s] = np.array(msg.k, dtype=float).reshape(3, 3); self.dist[s] = np.array(msg.d, dtype=float)
+
+    def _calibrate(self, s):
+        if self.cal[s] is not None:
+            return True
+        if self.q[s] is None:
+            return False
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base, f"{s}_tool0", rclpy.time.Time())
+        except Exception:
+            return False
+        T = _tf_to_matrix(tf) @ np.linalg.inv(kin.fk(self.q[s]))
+        self.cal[s] = (T[:3, :3], T[:3, 3])
+        return True
+
+    def _img(self, s, msg):
+        if self.K[s] is None or self.servo is None:
+            return
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base, f"{s}_camera_wrist_depth_optical_frame", rclpy.time.Time())
+        except Exception:
+            return
+        poses = detect_marker_poses(self.bridge.imgmsg_to_cv2(msg, "bgr8"), self.K[s], self.dist[s], self.size)
+        if self.ids[s] not in poses:
+            self.get_logger().info(f"{s}: marker {self.ids[s]} not in view (saw ids {sorted(poses)})", throttle_duration_sec=5.0)
+        if self.ids[s] in poses:
+            p = (_tf_to_matrix(tf) @ np.append(poses[self.ids[s]][1], 1.0))[:3]
+            if self.servo.observe(s, p):
+                self.seen[s] = time.monotonic()
+            else:
+                self.get_logger().warn(f"{s}: marker measurement rejected by the filter gate at {p.round(3).tolist()}", throttle_duration_sec=5.0)
+
+    def _model(self, s):
+        R, t = self.cal[s]
+        m = ArmModel(tcp=lambda q: R @ kin.tcp_position(q, self.tcp) + t,
+                     jacobian=lambda q: R @ kin.position_jacobian(q, self.tcp), lower=kin.LOWER, upper=kin.UPPER)
+        if self.get_parameter("hold_orientation").value:
+            R_des = R @ kin.fk(self.q[s])[:3, :3]          # keep the attitude the arm has when servoing starts
+            Rb = np.block([[R, np.zeros((3, 3))], [np.zeros((3, 3)), R]])
+            m.rot_error = lambda q: rotation_error(R @ kin.fk(q)[:3, :3], R_des)
+            m.jacobian6 = lambda q: Rb @ kin.pose_jacobian(q, self.tcp)
+        return m
+
+    def _build(self):
+        if self.servo is None:
+            if not all(self._calibrate(s) for s in SIDES):
+                return False
+            arms = [ArmServo(self._model(s), hover=(0.0, 0.0, self.hover)) for s in SIDES]
+
+            def tip_distance(ql, qr):
+                return float(np.linalg.norm(arms[0].m.tcp(ql) - arms[1].m.tcp(qr)))
+            self.servo = DualServo(arms[0], arms[1], min_distance=tip_distance, distance_threshold=self.d_thr,
+                                   distance_stop=self.d_thr / 2.0)
+        return True
+
+    def _send(self, s, q, secs):
+        m = JointTrajectory(joint_names=[f"{s}_{j}" for j in kin.JOINT_NAMES])
+        pt = JointTrajectoryPoint(positions=[float(x) for x in q])
+        pt.time_from_start = Duration(sec=int(secs), nanosec=int((secs % 1) * 1e9))
+        m.points.append(pt); self.pubs[s].publish(m)
+
+    def _look(self, req, res):
+        if not self._build():
+            res.success, res.message = False, "no TF/joint states yet"; return res
+        for s in SIDES:
+            R, t = self.cal[s]
+            target_dh = R.T @ (self.guess[s] + np.array([0.0, 0.0, float(self.get_parameter("look_height").value)]) - t)
+            q, ok = kin.look_down_q(target_dh, self.q[s])
+            if not ok:
+                res.success, res.message = False, f"no look-down solution for {s} arm"; return res
+            q = np.array(q); q[5] += float(self.get_parameter(f"{s}_tool_yaw").value)   # turn the gripper about the tool axis
+            heading = float(self.get_parameter("tool_heading").value)
+            if abs(heading) < 10.0:    # absolute: tool x axis along this world heading (modulo 180 deg, the gripper is symmetric)
+                Rt = R @ kin.fk(q)[:3, :3]
+                psi = float(np.arctan2(Rt[1, 0], Rt[0, 0]))
+                q[5] -= (heading - psi + np.pi / 2) % np.pi - np.pi / 2
+            self._send(s, q, 6.0)
+        res.success, res.message = True, "moving both arms to look-down poses"
+        return res
+
+    def _start(self, req, res):
+        ok = self._build(); self.active = ok
+        res.success, res.message = ok, "started" if ok else "not ready (TF or joint states missing)"
+        return res
+
+    def _descend(self, req, res):
+        """Lower the servo target from the hover point to the grasp height (grasp_offset_z above the marker)."""
+        if self.servo is None:
+            res.success, res.message = False, "not started"; return res
+        for a in self.servo.arms:
+            a.hover = np.array([0.0, 0.0, float(self.get_parameter("grasp_offset_z").value)])
+        self.active = True
+        res.success, res.message = True, "descending"
+        return res
+
+    def _stop(self, req, res):
+        self.active = False; res.success, res.message = True, "stopped"; return res
+
+    def _tick(self):
+        if not self.active or self.servo is None or any(self.q[s] is None for s in SIDES):
+            return
+        now = time.monotonic(); dt = max(now - self.last, 1e-3); self.last = now
+        lost = [s for s in SIDES if now - self.seen[s] > float(self.get_parameter("lost_timeout_s").value)]
+        ql, qr = self.q["left"], self.q["right"]
+        if lost:    # the markers are static, so coast on the filtered estimate; give up only after lost_timeout_s
+            self._say(f"marker lost on {', '.join(lost)} for too long, holding"); return
+        dql, dqr, info = self.servo.step(ql, qr, dt)
+        if self.servo.done(ql, qr):
+            self._say("converged"); return
+        for s, q, dq in (("left", ql, dql), ("right", qr, dqr)):
+            self._send(s, q + dq * 2 * self.dt, 2 * self.dt)
+        e = [float(np.linalg.norm(a.error(q))) * 1000 for a, q in zip(self.servo.arms, (ql, qr))]
+        dqn = [float(np.linalg.norm(d)) for d in (dql, dqr)]
+        z = [float(a.m.tcp(q)[2]) for a, q in zip(self.servo.arms, (ql, qr))]
+        tz = [float(a.target[2]) for a in self.servo.arms]
+        self._say(f"servoing, error left {e[0]:.1f} mm right {e[1]:.1f} mm, tip gap {info['distance'] * 1000:.0f} mm")
+        self.get_logger().info(f"diag |dq| {dqn[0]:.3f}/{dqn[1]:.3f} scales {np.round(info['scales'], 2).tolist()} guard {info['guard']:.2f} "
+                               f"tcp z {z[0]:.3f}/{z[1]:.3f} target z {tz[0]:.3f}/{tz[1]:.3f}", throttle_duration_sec=2.0)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = DualMarkerServoNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node(); rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

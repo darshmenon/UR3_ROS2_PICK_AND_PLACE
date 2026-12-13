@@ -1,0 +1,103 @@
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ur_visual_servo"))
+from ur_visual_servo import ur3_kinematics as kin  # noqa: E402
+from ur_visual_servo.dual_servo import (ArmModel, ArmServo, DualServo, arrival_scales,  # noqa: E402
+                                        distance_scale)
+
+Q0 = np.array([0.0, -1.2, 1.6, -1.9, -1.57, 0.0])
+BASES = {"left": np.array([0.0, 0.3, 0.0]), "right": np.array([0.0, -0.3, 0.0])}
+
+
+def model(side):
+    b = BASES[side]
+    return ArmModel(lambda q: kin.tcp_position(q) + b, lambda q: kin.position_jacobian(q), kin.LOWER, kin.UPPER)
+
+
+def make(**kw):
+    arms = [ArmServo(model(s), hover=(0, 0, 0.0)) for s in ("left", "right")]
+    return DualServo(*arms, **kw)
+
+
+def run(ds, ql, qr, dt=0.05, steps=600):
+    t_done = [None, None]
+    for i in range(steps):
+        dql, dqr, info = ds.step(ql, qr, dt)
+        ql, qr = ql + dql * dt, qr + dqr * dt
+        for k, (a, q) in enumerate(zip(ds.arms, (ql, qr))):
+            if t_done[k] is None and a.done(q):
+                t_done[k] = i * dt
+        if ds.done(ql, qr):
+            break
+    return ql, qr, t_done
+
+
+def targets(ql, qr, dl, dr):
+    return kin.tcp_position(ql) + BASES["left"] + dl, kin.tcp_position(qr) + BASES["right"] + dr
+
+
+def test_arrival_scales():
+    s = arrival_scales([1.0, 4.0])
+    assert s[1] == 1.0 and abs(s[0] - 0.25) < 1e-9
+    assert np.all(arrival_scales([0.0, 0.0]) == 1.0)
+    assert arrival_scales([0.001, 10.0])[0] == 0.1
+
+
+def test_distance_scale():
+    assert distance_scale(0.2, 0.1, 0.12, 0.05) == 1.0
+    assert distance_scale(0.08, 0.09, 0.12, 0.05) == 1.0
+    assert distance_scale(0.04, 0.03, 0.12, 0.05) == 0.0
+    assert 0.0 < distance_scale(0.085, 0.08, 0.12, 0.05) < 1.0
+
+
+def test_both_arms_converge_and_arrive_together():
+    ds = make(sync=True)
+    tl, tr = targets(Q0, Q0, np.array([0.0, 0.0, -0.02]), np.array([0.0, 0.0, -0.10]))
+    ds.observe("left", tl); ds.observe("right", tr)
+    ql, qr, t = run(ds, Q0.copy(), Q0.copy())
+    assert ds.done(ql, qr)
+    assert abs(t[0] - t[1]) < 1.0
+
+
+def test_sync_reduces_arrival_spread():
+    tl, tr = targets(Q0, Q0, np.array([0.0, 0.0, -0.02]), np.array([0.0, 0.0, -0.12]))
+    spread = {}
+    for sync in (False, True):
+        ds = make(sync=sync)
+        ds.observe("left", tl); ds.observe("right", tr)
+        _, _, t = run(ds, Q0.copy(), Q0.copy())
+        assert None not in t
+        spread[sync] = abs(t[0] - t[1])
+    assert spread[True] < spread[False]
+
+
+def test_distance_guard_holds_arms_when_too_close():
+    # fake metric: arms get closer as the left shoulder pan grows; the left target pulls pan upward
+    md = lambda ql, qr: 0.3 - ql[0]
+    ql = Q0.copy(); ql[0] = 0.25  # distance 0.05 = stop distance
+    tl = kin.tcp_position(Q0) + BASES["left"]
+    for thr, expect_held in ((0.2, True), (0.04, False)):
+        ds = make(min_distance=md, distance_threshold=thr, distance_stop=0.05 if thr > 0.05 else 0.01)
+        ds.observe("left", tl + np.array([0.0, -0.1, 0.0]))
+        ds.observe("right", kin.tcp_position(Q0) + BASES["right"] + np.array([0.0, 0.0, -0.05]))
+        # use a target in the direction of increasing pan: rotate target about the base z
+        ds.arms[0].kf.reset(kin.tcp_position(np.r_[0.6, Q0[1:]]) + BASES["left"])
+        dql, dqr, info = ds.step(ql, Q0.copy(), 0.05)
+        assert (info["guard"] == 0.0) == expect_held
+        assert (not dql.any() and not dqr.any()) == expect_held
+
+
+def test_unseen_marker_gives_zero_motion():
+    ds = make()
+    dql, dqr, _ = ds.step(Q0, Q0, 0.05)
+    assert not dql.any() and not dqr.any()
+
+
+def test_single_arm_target_moves_only_that_arm():
+    ds = make()
+    ds.observe("left", kin.tcp_position(Q0) + BASES["left"] + np.array([0.0, 0.0, -0.05]))
+    dql, dqr, _ = ds.step(Q0, Q0, 0.05)
+    assert dql.any() and not dqr.any()
