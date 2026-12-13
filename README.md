@@ -193,7 +193,7 @@ bash ur_mtc_pick_place_demo/scripts/robot.sh              # GUI
 USE_GAZEBO_GUI=false bash ur_mtc_pick_place_demo/scripts/robot.sh   # headless
 ```
 
-That script just runs three launches in order (sim+MoveIt → planning scene server → pick/place task). Success looks like `Task executed successfully`. Occasional execute `-3` is RRTConnect random-seed variance, not a bug — rerun, or use the [MTC retry wrapper](#mtc-retry-wrapper) for automatic retry.
+That script just runs three launches in order (sim+MoveIt → planning scene server → pick/place task). Success looks like `Task executed successfully`. Occasional execute `-3` is RRTConnect random-seed variance, not a bug — rerun, or use the MTC retry wrapper (`ur_bt_planner`, see [its README](ur_bt_planner/README.md)) for automatic retry.
 
 Or run the three launches yourself, one terminal each (`export ROS_DOMAIN_ID=77` and `source install/setup.bash` in all of them):
 
@@ -406,7 +406,7 @@ ros2 service call /ft/zero_wrench std_srvs/srv/Trigger {}
 ```
 Params: `force_threshold_n` (15.0), `damping_lambda` (0.05). Gazebo effort readback does not track commanded torque, so use the estimate for contact detection, not absolute force.
 
-**Impedance control.** Use the Cartesian impedance plugin (effort in the controller-manager loop at 500 Hz). Joint impedance (`τ = K(q_des−q) − D·q̇ + g(q)`) is legacy and needs the effort bridge.
+**Impedance control.** Use the Cartesian impedance plugin (effort in the controller-manager loop: 250 Hz with the default `ros2_controllers.yaml`, 500 Hz with `ros2_controllers_peg.yaml`). Joint impedance (`τ = K(q_des−q) − D·q̇ + g(q)`) is legacy and needs the effort bridge.
 
 ```bash
 ros2 launch ur_force_control cartesian_impedance.launch.py
@@ -457,19 +457,6 @@ Hierarchical [py_trees](https://py-trees.readthedocs.io/) pick-and-place with IK
 ros2 launch ur_bt_planner bt_planner.launch.py pick_x:=0.35 pick_y:=0.0 pick_z:=0.05 place_x:=0.15 place_y:=0.30 place_z:=0.08
 ros2 service call /bt/run_pick_place std_srvs/srv/Trigger {}
 ```
-
-### MTC Retry Wrapper
-
-Wraps the [MTC demo](#full-mtc-pick-and-place-demo) with automatic retry (`py_trees.decorators.Retry`) since occasional `-3` execute failures resolve on a fresh attempt:
-
-```bash
-ros2 launch ur_gazebo ur.gazebo.launch.py world_file:=pick_and_place_demo.world gripper:=robotiq_2f_85 \
-  use_rviz:=false use_move_group:=true use_gazebo_gui:=true
-ros2 launch ur_bt_planner mtc_retry.launch.py
-ros2 service call /mtc_bt/run std_srvs/srv/Trigger {}
-ros2 topic echo /mtc_bt/status
-```
-`max_attempts` (default 5) is a launch arg.
 
 ---
 
@@ -542,6 +529,33 @@ An overhead depth camera finds the named object. The grip depends on its shape:
 `testing/dual_pick.py bar --hold 4` is the two-hand pick with a stepped, drift-checked lift (`lift_together`), one re-grip, then a handover fallback. With joint effort limits scaled 5x it lifts the bar 20 cm with no slip, so the failure is the 12 Nm wrist torque limit, not the planning. With the stock limits the first lift works (75 mm, 1 degree tilt) and the extra raise still drops a hand, so it is not reliable yet.
 
 In the handover the left arm lifts, the right arm takes hold, then the left lets go. The two-hand pick straight off the table is not reliable yet.
+
+### Marker visual servoing
+
+Two arms find an object by sight and pick it up together. Each wrist camera spots an ArUco marker on its end of a bar and steers the gripper to it. The arms arrive together and keep clear of each other. Built from a Kalman filter, position-based visual servoing, damped least-squares IK, arrival-time sync and a whole-arm distance guard.
+
+<p align="center"><img src="assets/gifs/dual_marker_servo.gif" alt="Two UR3 arms servoing to two ArUco markers from their wrist cameras" width="560"></p>
+
+```bash
+ros2 launch ur_gazebo dual_ur.gazebo.launch.py world_file:=dual_marker.world use_dual_wrist_cameras:=true
+ros2 launch ur_visual_servo dual_marker_servo.launch.py
+ros2 service call /dual_marker_servo/look_down std_srvs/srv/Trigger {}
+ros2 service call /dual_marker_servo/start std_srvs/srv/Trigger {}
+```
+
+Picking the bar up with both hands (MuJoCo has no camera: marker position is the true bar-end point plus noise):
+
+Progress:
+
+| Step | MuJoCo (no camera) | Gazebo (camera in the loop) |
+|---|---|---|
+| Find the markers and reach them | done, within 4 mm | done, within 1 mm in XY and about 8 mm in height |
+| Grasp the bar with both hands | done, 20 of 20 runs | in progress |
+| Lift it together | done, 8 cm or more, under 15 degrees of tilt | in progress |
+
+MuJoCo: 20 of 20 at 2 mm and 6 mm marker noise, and with the bar moved up to 3 cm. Gazebo: single runs. Run: `python3.12 testing/mujoco_dual_lift.py [--gif out.gif]`.
+
+Details in [`ur_visual_servo/README.md`](ur_visual_servo/README.md); the ROS-free modules are also in [marker-servo](https://github.com/darshmenon/marker-servo).
 
 ---
 

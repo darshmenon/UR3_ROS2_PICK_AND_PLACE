@@ -77,6 +77,50 @@ def mjcf(wall_z=None, wall_xy=(0.0, 0.0)):
 </mujoco>"""
 
 
+def dual_mjcf(base_y=0.28, bar_half=(0.025, 0.13, 0.025)):
+    """Render-only scene with two UR3s (left at +base_y, right at -base_y), a bar and two-finger grippers.
+
+    The arms are driven by joint angles (set_dual_q); the grippers and the bar are mocap bodies that the caller moves to the
+    poses of the physics model's `<side>_grip`, `<side>_f1`, `<side>_f2` and `bar` bodies.
+    """
+    assets = ['<mesh name="base" file="base.obj"/>'] + [f'<mesh name="{c[1]}" file="{c[1]}.obj"/>' for c in CHAIN]
+    arms = ""
+    for side, y in (("left", base_y), ("right", -base_y)):
+        body, close = "", ""
+        for i, (name, mesh, (jx, jr), (vx, vr), rgba) in enumerate(CHAIN):
+            body += (f'<body name="{side}_{name}" pos="{" ".join(map(str, jx))}" quat="{rpy_quat(*jr)}">'
+                     f'<joint name="{side}_{JOINTS[i]}" axis="0 0 1" type="hinge"/>'
+                     f'<geom type="mesh" mesh="{mesh}" pos="{" ".join(map(str, vx))}" quat="{rpy_quat(*vr)}" '
+                     f'rgba="{" ".join(map(str, rgba))}" contype="0" conaffinity="0" material="metal"/>')
+            close += "</body>"
+        arms += (f'<body name="{side}_mount" pos="0 {y} 0"><body name="{side}_base_link_inertia" quat="{rpy_quat(0, 0, PI)}">'
+                 f'<geom type="mesh" mesh="base" quat="{rpy_quat(0, 0, PI)}" rgba="0.30 0.31 0.34 1" contype="0" conaffinity="0" material="metal"/>'
+                 f'{body}{close}</body></body>')
+        arms += (f'<body name="{side}_grip" mocap="true">'
+                 '<geom type="box" size="0.045 0.07 0.012" pos="0 0 0.02" rgba="0.16 0.17 0.2 1" contype="0" conaffinity="0" material="metal"/></body>'
+                 + "".join(f'<body name="{side}_{f}" mocap="true"><geom type="box" size="0.02 0.008 0.045" rgba="0.8 0.82 0.86 1" '
+                           'contype="0" conaffinity="0" material="metal"/></body>' for f in ("f1", "f2")))
+    arms += (f'<body name="bar" mocap="true"><geom type="box" size="{" ".join(map(str, bar_half))}" rgba="0.92 0.42 0.18 1" '
+             'contype="0" conaffinity="0"/></body>')
+    return f"""<mujoco model="dual_ur3_visual">
+  <compiler meshdir="{MESHDIR}"/>
+  <visual><headlight ambient="0.35 0.35 0.35" diffuse="0.6 0.6 0.6" specular="0.1 0.1 0.1"/><global offwidth="1600" offheight="1200"/>
+          <quality shadowsize="4096" offsamples="8"/></visual>
+  <asset>
+    {"".join(assets)}
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.62 0.74 0.88" rgb2="0.92 0.94 0.97" width="256" height="256"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.82 0.84 0.86" rgb2="0.74 0.76 0.79" width="256" height="256"/>
+    <material name="floor" texture="grid" texrepeat="12 12" reflectance="0.0"/>
+    <material name="metal" specular="0.5" shininess="0.6"/>
+  </asset>
+  <worldbody>
+    <light pos="0.6 -0.8 1.6" dir="-0.3 0.5 -1" directional="true" diffuse="0.8 0.8 0.8" castshadow="true"/>
+    <geom type="plane" size="2 2 0.1" material="floor" pos="0 0 -0.001"/>
+    {arms}
+  </worldbody>
+</mujoco>"""
+
+
 def load(wall_z=None, wall_xy=(0.0, 0.0)):
     import mujoco
     return mujoco.MjModel.from_xml_string(mjcf(wall_z, wall_xy))
