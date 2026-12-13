@@ -21,19 +21,21 @@ import tf2_ros
 from builtin_interfaces.msg import Duration
 from cv_bridge import CvBridge
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from ur_visual_servo import ur3_kinematics as kin
+from ur_visual_servo.arm_clearance import stacked_distance
 from ur_visual_servo.dual_servo import ArmModel, ArmServo, DualServo
 from ur_visual_servo.marker_pose import detect_marker_poses
 from ur_visual_servo.marker_servo_node import _tf_to_matrix
 from ur_visual_servo.pbvs import rotation_error
 
 SENSOR_QOS = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
+LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
 SIDES = ("left", "right")
 
 
@@ -67,6 +69,8 @@ class DualMarkerServoNode(Node):
         self.pubs = {s: self.create_publisher(JointTrajectory, f"/{s}_arm_controller/joint_trajectory", 10) for s in SIDES}
         self.status = self.create_publisher(String, "/dual_marker_servo/status", 10)
         self.create_subscription(JointState, "/joint_states", self._js, SENSOR_QOS)
+        self.arm_distance = None      # whole-arm clearance from the URDF; until it arrives only the tool-tip gap is guarded
+        self.create_subscription(String, "/robot_description", self._on_description, LATCHED)
         for s in SIDES:
             self.create_subscription(CameraInfo, f"/{s}_camera_wrist/camera_info", lambda m, s=s: self._info(s, m), SENSOR_QOS)
             self.create_subscription(Image, f"/{s}_camera_wrist/color/image_raw", lambda m, s=s: self._img(s, m), SENSOR_QOS)
@@ -76,6 +80,14 @@ class DualMarkerServoNode(Node):
         self.create_service(Trigger, "/dual_marker_servo/descend", self._descend)
         self.create_timer(self.dt, self._tick)
         self.get_logger().info("dual marker servo ready")
+
+    def _on_description(self, msg):
+        try:
+            from ur_dual_coordination.kinematics import DualArm   # optional: needs pinocchio and ur_dual_coordination
+            self.arm_distance = stacked_distance(DualArm(msg.data))
+            self.get_logger().info("whole-arm clearance guard enabled")
+        except Exception as e:
+            self.get_logger().warn(f"whole-arm clearance guard unavailable, using tool-tip gap only: {e}")
 
     def _say(self, t):
         self.status.publish(String(data=t))
@@ -138,7 +150,8 @@ class DualMarkerServoNode(Node):
             arms = [ArmServo(self._model(s), hover=(0.0, 0.0, self.hover)) for s in SIDES]
 
             def tip_distance(ql, qr):
-                return float(np.linalg.norm(arms[0].m.tcp(ql) - arms[1].m.tcp(qr)))
+                d = float(np.linalg.norm(arms[0].m.tcp(ql) - arms[1].m.tcp(qr)))
+                return d if self.arm_distance is None else min(d, float(self.arm_distance(ql, qr)))
             self.servo = DualServo(arms[0], arms[1], min_distance=tip_distance, distance_threshold=self.d_thr,
                                    distance_stop=self.d_thr / 2.0)
         return True

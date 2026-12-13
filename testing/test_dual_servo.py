@@ -101,3 +101,22 @@ def test_single_arm_target_moves_only_that_arm():
     ds.observe("left", kin.tcp_position(Q0) + BASES["left"] + np.array([0.0, 0.0, -0.05]))
     dql, dqr, _ = ds.step(Q0, Q0, 0.05)
     assert dql.any() and not dqr.any()
+
+
+def test_stacked_arm_distance_matches_model():
+    import subprocess
+    from pathlib import Path
+    pytest = __import__("pytest")
+    pytest.importorskip("pinocchio")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ur_dual_coordination"))
+    from ur_dual_coordination.kinematics import DualArm
+    from ur_visual_servo.arm_clearance import stacked_distance
+    xml = subprocess.run(["xacro", str(Path(__file__).resolve().parents[1] / "moveit_config/config/dual_ur.urdf.xacro"),
+                          "gripper:=robotiq_2f_85"], capture_output=True, text=True).stdout
+    if not xml:
+        pytest.skip("xacro not available")
+    dual = DualArm(xml)
+    ql = np.array([0.3, -1.2, 1.4, -1.0, -1.5, 0.2]); qr = np.array([-0.3, -1.2, 1.4, -1.0, -1.5, -0.2])
+    q = np.zeros(dual.nv); q[dual.left_cols] = ql; q[dual.right_cols] = qr
+    assert abs(stacked_distance(dual)(ql, qr) - dual.min_arm_distance(q)) < 1e-12
+    assert stacked_distance(dual)(ql, qr) > 0.0
