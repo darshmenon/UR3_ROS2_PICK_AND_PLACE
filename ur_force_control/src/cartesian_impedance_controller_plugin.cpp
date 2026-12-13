@@ -79,6 +79,7 @@ public:
       auto_declare<std::vector<double>>("admittance_damping", {150.0, 150.0, 150.0});
       auto_declare<std::vector<double>>("admittance_stiffness", {0.0, 0.0, 0.0});
       auto_declare<double>("admittance_max_speed", 0.02);
+      auto_declare<std::vector<double>>("admittance_selection", {1.0, 1.0, 1.0});
       auto_declare<std::vector<double>>("force_setpoint", {0.0, 0.0, 0.0});
       auto_declare<double>("force_limit_n", 30.0);
       auto_declare<double>("wrench_sign", -1.0);
@@ -159,6 +160,12 @@ public:
         force_setpoint_[i] = fsp[i];
       }
       adm_.max_speed = n->get_parameter("admittance_max_speed").as_double();
+      const auto sel = n->get_parameter("admittance_selection").as_double_array();
+      if (sel.size() != 3) {
+        RCLCPP_ERROR(n->get_logger(), "admittance_selection needs 3 values");
+        return CallbackReturn::ERROR;
+      }
+      for (int i = 0; i < 3; ++i) adm_.selection[i] = sel[i];
     }
 
     rclcpp::QoS latched(1);
@@ -414,8 +421,10 @@ public:
           f_cmd.setZero();
         }
         try {
-          const Vec3 f{{f_cmd(0) - force_setpoint_[0], f_cmd(1) - force_setpoint_[1],
-            f_cmd(2) - force_setpoint_[2]}};
+          // Holding means zero net force: subtracting the setpoint here would keep pushing at it.
+          const Vec3 f = hold ? Vec3{{0.0, 0.0, 0.0}}
+                              : Vec3{{f_cmd(0) - force_setpoint_[0], f_cmd(1) - force_setpoint_[1],
+                                      f_cmd(2) - force_setpoint_[2]}};
           const Vec3 xref{{x_ref_(0), x_ref_(1), x_ref_(2)}};
           const Vec3 p = adm_.step(f, xref, std::max(0.0, dt));
           x_des = Eigen::Vector3d(p[0], p[1], p[2]);

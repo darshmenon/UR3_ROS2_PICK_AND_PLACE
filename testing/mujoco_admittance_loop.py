@@ -26,7 +26,7 @@ wall_z = x0[2] - 0.02          # wall 2 cm below the tool, spring 20 kN/m
 WALL_K = 20000.0
 K = np.diag([800.0] * 3); D = np.diag([60.0] * 3)
 des_press = 5.0
-adm = Admittance(max_speed=0.02, damping=np.full(3, 150.0)); adm.reset(x0)
+adm = Admittance(max_speed=float(os.environ.get("ADM_MAX_SPEED", 0.02)), damping=np.full(3, float(os.environ.get("ADM_DAMPING", 150.0)))); adm.reset(x0)
 cond = WrenchConditioner(cutoff_hz=5.0, deadband=(0.5,) * 3 + (1e9,) * 3)
 x_ref = x0 - np.array([0, 0, 0.05])      # reference below the wall: 5 N is added through the force bias below
 rows = []
@@ -78,7 +78,7 @@ for i in range(int(8.0 / dt)):
         ImageDraw.Draw(im).text((18, 14), "t %.1f s   wall force %.1f N   estimated %.1f N   target 5 N" % (t, f_wall[2], f_env_est[2]), fill=(20, 20, 30), font=font)
         frames.append(im)
 r = np.array(rows)
-np.save("/tmp/mujoco_admittance_loop.npy", r)
+np.save(os.environ.get("ADM_NPY", "/tmp/mujoco_admittance_loop.npy"), r)
 late = r[r[:, 0] > 6.0]
 print("true wall force 6-8 s: mean %.2f N std %.2f; estimate mean %.2f N" % (late[:, 1].mean(), late[:, 1].std(), late[:, 2].mean()))
 print("peak true force %.2f N at t=%.2f s; tool depth %.1f mm" % (r[:, 1].max(), r[r[:, 1].argmax(), 0], 1000 * (r[-1, 3] - (wall_z - x0[2]))))

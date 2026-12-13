@@ -86,3 +86,25 @@ def test_zero_dt_changes_nothing():
     a = Admittance()
     a.reset([0.1, 0.2, 0.3])
     assert np.allclose(a.step([0, 0, 5.0], [0, 0, 0], 0.0), [0.1, 0.2, 0.3]) and not a.vel.any()
+
+
+def test_selection_hybrid_axes():
+    a = Admittance(selection=np.array([0.0, 0.0, 1.0]))
+    a.reset([0, 0, 0])
+    run(a, [5.0, 5.0, -3.0], 1.0, x_ref=(0.1, 0.2, 0.0))
+    assert abs(a.pos[0] - 0.1) < 1e-9 and abs(a.pos[1] - 0.2) < 1e-9   # position axes follow x_ref
+    assert a.pos[2] < -0.01                                           # force axis complies
+
+
+def test_holding_ignores_the_force_setpoint():
+    from ur_force_control.admittance import net_force
+    assert not net_force([9.0, 9.0, 9.0], [0, 0, 5.0], hold=True).any()
+    assert np.allclose(net_force([0, 0, 7.0], [0, 0, 5.0], hold=False), [0, 0, 2.0])
+
+
+def test_position_axis_does_not_eat_the_speed_budget():
+    a = Admittance(selection=np.array([0.0, 0.0, 1.0]), max_speed=0.02, stiffness=np.full(3, 500.0))
+    a.reset([0, 0, 0])
+    a.step([0, 0, 40.0], x_ref=(0.3, 0.3, 0.0), dt=0.005)   # far-off reference on the position axes, first step
+    assert a.vel[0] == 0.0 and a.vel[1] == 0.0
+    assert a.vel[2] > 0.0

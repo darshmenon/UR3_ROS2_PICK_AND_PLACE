@@ -8,7 +8,10 @@ Admittance: the tool behaves like a mass-spring-damper driven by the measured wr
 
     M * a + D * v + K * (x - x_ref) = F_ext
 
-so a contact force makes the target move away from the surface instead of fighting it. Advance one step with
+`selection` makes it hybrid force/position: axes marked 1 comply to the wrench (and hold a force setpoint), axes
+marked 0 ignore the wrench and follow x_ref.
+
+So a contact force makes the target move away from the surface instead of fighting it. Advance one step with
 `Admittance.step(force, x_ref, dt)` and send `pos` as the next Cartesian target.
 """
 import math
@@ -24,6 +27,7 @@ class Admittance:
     damping: np.ndarray = field(default_factory=lambda: np.full(3, 60.0))    # N s/m
     stiffness: np.ndarray = field(default_factory=lambda: np.full(3, 0.0))   # N/m (0 = pure admittance)
     max_speed: float = 0.05                                                  # m/s clamp
+    selection: np.ndarray = field(default_factory=lambda: np.ones(3))        # 1 = force axis, 0 = position axis (hybrid)
     pos: np.ndarray = field(default_factory=lambda: np.zeros(3))
     vel: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
@@ -42,13 +46,24 @@ class Admittance:
             raise ValueError("force must be finite")
         if np.any(self.damping * dt / self.mass >= 1.0):
             raise ValueError("unstable: damping * dt / mass must be below 1 for the explicit velocity update")
-        acc = (force - self.damping * self.vel - self.stiffness * (self.pos - np.asarray(x_ref, dtype=float))) / self.mass
-        self.vel = self.vel + acc * dt
+        sel = (np.asarray(self.selection, dtype=float) > 0.5).astype(float)
+        x_ref = np.asarray(x_ref, dtype=float)
+        force = force * sel                            # position axes ignore the wrench
+        acc = (force - self.damping * self.vel - self.stiffness * (self.pos - x_ref)) / self.mass
+        self.vel = (self.vel + acc * dt) * sel          # position axes carry no velocity, so they cannot eat the speed budget
         speed = float(np.linalg.norm(self.vel))
         if speed > self.max_speed:
             self.vel *= self.max_speed / speed
         self.pos = self.pos + self.vel * dt
+        self.pos = np.where(sel > 0.5, self.pos, x_ref)   # position axes track the reference exactly
+        self.vel = self.vel * sel
         return self.pos.copy()
+
+
+def net_force(force, setpoint, hold: bool) -> np.ndarray:
+    """Force fed to the admittance: the measured force minus the setpoint, or exactly zero when holding.
+    Holding must not subtract the setpoint: that would keep pushing at the setpoint while the wrench is stale or over the limit."""
+    return np.zeros(3) if hold else np.asarray(force, dtype=float) - np.asarray(setpoint, dtype=float)
 
 
 def rotvec_to_matrix(v):

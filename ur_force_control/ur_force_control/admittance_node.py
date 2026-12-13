@@ -5,18 +5,20 @@
        ~/tip_pose  PoseStamped  (cartesian_impedance_controller/tip_pose, used to start from the current pose)
        ~/reference PoseStamped  (optional, the pose to spring back to; default = pose at start)
   out: ~/target_pose  PoseStamped  (remap to /cartesian_impedance_controller/target_pose)
-params: mass, damping, stiffness (3 values each), max_speed, rate_hz, wrench_sign (-1: input is the force the tool applies, as published by external_wrench_estimator;
+params: selection (3 values, 1 = force-controlled axis, 0 = position-controlled axis; default all 1), mass, damping, stiffness (3 values each), max_speed, rate_hz, wrench_sign (-1: input is the force the tool applies, as published by external_wrench_estimator;
 +1: input is the force the environment applies, as a real F/T sensor reports it), force_setpoint (3 values, N, environment
 force to hold, e.g. [0, 0, 5] to press with 5 N), force_limit_n (freezes motion above it), wrench_timeout_s (holds if the wrench goes stale)
 Orientation is held at the reference unless rotational:=true: then the moment of the wrench (rot_inertia, rot_damping, rot_stiffness,
 rot_max_rate, rot_max_angle, moment_setpoint, same wrench_sign) turns it, up to rot_max_angle from the reference. The law is in admittance.py.
 """
+import copy
+
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped, WrenchStamped
 from rclpy.node import Node
 
-from ur_force_control.admittance import Admittance, AdmittanceRot, rotvec_to_matrix
+from ur_force_control.admittance import Admittance, AdmittanceRot, net_force, rotvec_to_matrix
 
 
 def quat_to_matrix(x, y, z, w):
@@ -49,7 +51,8 @@ class AdmittanceNode(Node):
             mass=np.array(p("mass", [2.0] * 3).value, dtype=float),
             damping=np.array(p("damping", [150.0] * 3).value, dtype=float),
             stiffness=np.array(p("stiffness", [0.0] * 3).value, dtype=float),
-            max_speed=float(p("max_speed", 0.02).value))
+            max_speed=float(p("max_speed", 0.02).value),
+            selection=np.array(p("selection", [1.0] * 3).value, dtype=float))
         self.rotational = bool(p("rotational", False).value)
         self.rot = AdmittanceRot(
             inertia=np.array(p("rot_inertia", [0.05] * 3).value, dtype=float),
@@ -83,9 +86,10 @@ class AdmittanceNode(Node):
         self.last_wrench = self.get_clock().now()
 
     def on_tip(self, m):
-        if self.ref_pose is None:                       # latch the first pose as the reference
-            self.set_ref(m)
-            self.adm.reset(self.ref)
+        if not self.started:                            # the first tip pose starts the loop; it is the reference unless one was given
+            if self.ref_pose is None:
+                self.set_ref(m)
+            self.adm.reset([m.pose.position.x, m.pose.position.y, m.pose.position.z])
             self.started = True
 
     def on_ref(self, m):
@@ -100,23 +104,25 @@ class AdmittanceNode(Node):
             return
         if self.last_wrench is None or (self.get_clock().now() - self.last_wrench).nanoseconds * 1e-9 > self.timeout:
             self.get_logger().warn("no fresh wrench, holding position", throttle_duration_sec=2.0)
-            force = np.zeros(3)
-            self.adm.vel[:] = 0.0
-            self.rot.omega[:] = 0.0
-            self.moment = np.zeros(3)
+            hold = True
         elif np.linalg.norm(self.force) > self.limit:
             self.get_logger().warn("force limit exceeded, holding position", throttle_duration_sec=1.0)
-            force = np.zeros(3)
+            hold = True
+        else:
+            hold = False
+        if hold:
             self.adm.vel[:] = 0.0
             self.rot.omega[:] = 0.0
             self.moment = np.zeros(3)
-        else:
-            force = self.force
-        pos = self.adm.step(force - self.setpoint, self.ref, self.dt)
+        try:
+            pos = self.adm.step(net_force(self.force, self.setpoint, hold), self.ref, self.dt)
+        except ValueError as e:      # unstable gains for this rate: keep the last target instead of killing the node
+            self.get_logger().error(f"admittance step rejected: {e}", throttle_duration_sec=2.0)
+            return
         out = PoseStamped()
-        out.header = self.ref_pose.header
+        out.header = copy.deepcopy(self.ref_pose.header)
         out.header.stamp = self.get_clock().now().to_msg()
-        out.pose.orientation = self.ref_pose.pose.orientation
+        out.pose.orientation = copy.deepcopy(self.ref_pose.pose.orientation)   # not shared: the rotational branch writes into it
         if self.rotational:
             o = self.ref_pose.pose.orientation
             theta = self.rot.step(self.moment - self.moment_setpoint, self.dt)

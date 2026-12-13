@@ -14,6 +14,7 @@ struct Admittance {
   Vec3 damping{60.0, 60.0, 60.0};
   Vec3 stiffness{0.0, 0.0, 0.0};
   double max_speed = 0.05;
+  Vec3 selection{1.0, 1.0, 1.0};  // 1 = force axis, 0 = position axis (hybrid)
   Vec3 pos{0, 0, 0};
   Vec3 vel{0, 0, 0};
 
@@ -34,14 +35,22 @@ struct Admittance {
       }
     }
     for (int i = 0; i < 3; ++i) {
-      const double acc = (force[i] - damping[i] * vel[i] - stiffness[i] * (pos[i] - x_ref[i])) / mass[i];
-      vel[i] += acc * dt;
+      const double f = selection[i] > 0.5 ? force[i] : 0.0;
+      const double acc = (f - damping[i] * vel[i] - stiffness[i] * (pos[i] - x_ref[i])) / mass[i];
+      vel[i] = selection[i] > 0.5 ? vel[i] + acc * dt : 0.0;   // position axes carry no velocity (keeps the speed budget)
     }
     const double speed = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
     if (speed > max_speed) {
       for (double & v : vel) v *= max_speed / speed;
     }
-    for (int i = 0; i < 3; ++i) pos[i] += vel[i] * dt;
+    for (int i = 0; i < 3; ++i) {
+      if (selection[i] > 0.5) {
+        pos[i] += vel[i] * dt;
+      } else {
+        pos[i] = x_ref[i];
+        vel[i] = 0.0;
+      }
+    }
     return pos;
   }
 };
