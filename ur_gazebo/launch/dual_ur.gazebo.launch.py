@@ -95,6 +95,10 @@ def generate_launch_description():
             description="Add contact sensors on the OnRobot finger tips and bridge them to /dual/contact/* (ros_gz_interfaces/Contacts).",
         ),
         DeclareLaunchArgument(
+            "use_dual_wrist_cameras", default_value="false",
+            description="Spawn a D435 wrist camera per arm (left_camera_wrist/right_camera_wrist).",
+        ),
+        DeclareLaunchArgument(
             "use_dual_cameras", default_value="false",
             description="Spawn a D435 head camera per arm (left_camera_head/right_camera_head).",
         ),
@@ -125,6 +129,7 @@ def generate_launch_description():
         "right_y:=", right_y,
         " ",
         "use_dual_cameras:=", LaunchConfiguration("use_dual_cameras"),
+        " use_dual_wrist_cameras:=", LaunchConfiguration("use_dual_wrist_cameras"),
         " ",
         "fingertip_contact:=", LaunchConfiguration("fingertip_contact"),
         " ",
@@ -346,7 +351,38 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("fingertip_contact")),
     )
 
+    # Per-arm head cameras (use_dual_cameras:=true) -> /<side>_camera_head/color/image_raw, depth/image_rect_raw, camera_info
+    _cam_cond = IfCondition(LaunchConfiguration("use_dual_cameras"))
+    _cam_actions = []
+    for _side in ("left", "right"):
+        _gz = f"/world/default/model/dual_ur/link/dual_mount/sensor/{_side}_camera_head"
+        _cam_actions.append(Node(
+            package="ros_gz_image", executable="image_bridge",
+            arguments=[f"{_gz}/image", f"{_gz}/depth_image"],
+            remappings=[(f"{_gz}/image", f"/{_side}_camera_head/color/image_raw"),
+                        (f"{_gz}/depth_image", f"/{_side}_camera_head/depth/image_rect_raw")],
+            condition=_cam_cond))
+        _cam_actions.append(Node(
+            package="ros_gz_bridge", executable="parameter_bridge",
+            arguments=[f"{_gz}/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo"],
+            remappings=[(f"{_gz}/camera_info", f"/{_side}_camera_head/camera_info")],
+            parameters=[{'use_sim_time': True}], condition=_cam_cond))
+
+    for _side in ("left", "right"):
+        _gzw = f"/world/default/model/dual_ur/link/{_side}_wrist_3_link/sensor/{_side}_camera_wrist"
+        _wcond = IfCondition(LaunchConfiguration("use_dual_wrist_cameras"))
+        _cam_actions.append(Node(
+            package="ros_gz_image", executable="image_bridge", arguments=[f"{_gzw}/image"],
+            remappings=[(f"{_gzw}/image", f"/{_side}_camera_wrist/color/image_raw")], condition=_wcond))
+        _cam_actions.append(Node(
+            package="ros_gz_bridge", executable="parameter_bridge",
+            arguments=[f"{_gzw}/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo"],
+            remappings=[(f"{_gzw}/camera_info", f"/{_side}_camera_wrist/camera_info")],
+            parameters=[{'use_sim_time': True}], condition=_wcond))
+
     ld.add_action(robot_state_publisher_cmd)
+    for _a in _cam_actions:
+        ld.add_action(_a)
     ld.add_action(contact_bridge_cmd)
     ld.add_action(start_gazebo_cmd)
     ld.add_action(start_gazebo_headless_cmd)
