@@ -31,8 +31,11 @@ def detect_marker_poses(image, camera_matrix, dist_coeffs, marker_size: float,
     obliquely than max_view_angle (default about 70 deg); pass None to switch a check off.
     """
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-    detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(dictionary), cv2.aruco.DetectorParameters())
-    corners, ids, _ = detector.detectMarkers(gray)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(dictionary)
+    if hasattr(cv2.aruco, "ArucoDetector"):            # OpenCV 4.7+; Humble's system OpenCV 4.5 has the function API only
+        corners, ids, _ = cv2.aruco.ArucoDetector(aruco_dict, cv2.aruco.DetectorParameters()).detectMarkers(gray)
+    else:
+        corners, ids, _ = cv2.aruco.detectMarkers(gray, aruco_dict, parameters=cv2.aruco.DetectorParameters_create())
     poses = {}
     if ids is None:
         return poses

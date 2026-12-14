@@ -4,6 +4,13 @@ import sys
 import cv2
 import numpy as np
 
+
+def _marker_image(marker_id, size):
+    d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    if hasattr(cv2.aruco, "generateImageMarker"):        # OpenCV 4.7+; Humble's system OpenCV 4.5 only has drawMarker
+        return cv2.aruco.generateImageMarker(d, marker_id, size)
+    return cv2.aruco.drawMarker(d, marker_id, size)
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ur_visual_servo"))
 from ur_visual_servo.dls_ik import damping_for, dls_step  # noqa: E402
 from ur_visual_servo.kalman import PositionKalman  # noqa: E402
@@ -84,7 +91,7 @@ def test_pbvs_and_rotation_error():
 
 def test_aruco_pose_roundtrip():
     K = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
-    marker = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 200)
+    marker = _marker_image(7, 200)
     size = 0.1
     img = np.full((480, 640), 255, np.uint8)
     # fronto-parallel at 1.0 m: 600 px/m * 0.1 m = 60 px for the marker, plus a 12 px white quiet zone each side
@@ -110,7 +117,7 @@ def test_pose_gating_helpers():
 
 def test_oblique_marker_is_dropped():
     K = np.array([[600.0, 0, 320], [0, 600, 240], [0, 0, 1]])
-    marker = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 200)
+    marker = _marker_image(7, 200)
     img = np.full((480, 640), 255, np.uint8)
     small = cv2.resize(cv2.copyMakeBorder(marker, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255), (84, 84))
     img[198:282, 278:362] = small
