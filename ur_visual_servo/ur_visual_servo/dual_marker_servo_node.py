@@ -45,7 +45,7 @@ class DualMarkerServoNode(Node):
         super().__init__("dual_marker_servo_node")
         p = self.declare_parameter
         p("base_frame", "dual_mount"); p("left_marker_id", 0); p("right_marker_id", 1); p("marker_size", 0.10)
-        p("hover_offset_z", 0.20); p("look_height", 0.30); p("tcp_offset_xyz", [0.0, 0.0, 0.145])
+        p("hover_offset_z", 0.20); p("look_height", 0.22); p("descend_tol", 0.015); p("tcp_offset_xyz", [0.0, 0.0, 0.145])
         p("left_marker_guess", [0.30, 0.20, 1.056]); p("right_marker_guess", [0.30, -0.20, 1.056])
         p("grasp_offset_z", -0.03); p("lift_z", 0.08); p("left_tool_yaw", 0.0); p("right_tool_yaw", 0.0); p("tool_heading", 99.0); p("hold_orientation", True); p("min_tip_distance", 0.12); p("rate_hz", 20.0); p("lost_timeout_s", 6.0); p("track", True)
         g = lambda n: self.get_parameter(n).value
@@ -63,6 +63,7 @@ class DualMarkerServoNode(Node):
         self.seen = {s: 0.0 for s in SIDES}
         self.servo = None
         self.active = False
+        self.descending = False   # below the hover point the markers leave the wrist cameras' view, so keep going on the estimate
         self.sim_t = 0.0
         self.yaw_bar = {s: 0.0 for s in SIDES}   # bar heading seen in the markers, relative to the nominal (radians)
         self.last = 0.0
@@ -188,27 +189,43 @@ class DualMarkerServoNode(Node):
         pt.time_from_start = Duration(sec=int(secs), nanosec=int((secs % 1) * 1e9))
         m.points.append(pt); self.pubs[s].publish(m)
 
-    def _look(self, req, res):
-        if not self._build():
-            res.success, res.message = False, "no TF/joint states yet"; return res
+    def _look_poses(self, height):
+        qs = {}
         for s in SIDES:
             R, t = self.cal[s]
-            target_dh = R.T @ (self.guess[s] + np.array([0.0, 0.0, float(self.get_parameter("look_height").value)]) - t)
+            target_dh = R.T @ (self.guess[s] + np.array([0.0, 0.0, height]) - t)
             q, ok = kin.look_down_q(target_dh, self.q[s])
             if not ok:
-                res.success, res.message = False, f"no look-down solution for {s} arm"; return res
+                return None, s
             q = np.array(q); q[5] += float(self.get_parameter(f"{s}_tool_yaw").value)   # turn the gripper about the tool axis
             heading = float(self.get_parameter("tool_heading").value)
             if abs(heading) < 10.0:    # absolute: tool x axis along this world heading (modulo 180 deg, the gripper is symmetric)
                 Rt = R @ kin.fk(q)[:3, :3]
                 psi = float(np.arctan2(Rt[1, 0], Rt[0, 0]))
                 q[5] -= (heading - psi + np.pi / 2) % np.pi - np.pi / 2
-            self._send(s, q, 6.0)
-        res.success, res.message = True, "moving both arms to look-down poses"
+            qs[s] = q
+        return qs, None
+
+    def _look(self, req, res):
+        if not self._build():
+            res.success, res.message = False, "no TF/joint states yet"; return res
+        h0 = float(self.get_parameter("look_height").value)
+        tried, bad = [], None
+        for h in (h0, h0 - 0.03, h0 - 0.06):     # a height one arm cannot reach: try lower ones rather than leave both cameras blind
+            qs, bad = self._look_poses(h)
+            tried.append(round(h, 2))
+            if qs is not None:
+                for s in SIDES:
+                    self._send(s, qs[s], 6.0)
+                res.success, res.message = True, f"moving both arms to look-down poses at {h:.2f} m above the marker guess"
+                self.get_logger().info(res.message)
+                return res
+        res.success, res.message = False, f"no look-down solution for {bad} arm at heights {tried} m"
+        self.get_logger().error(res.message)
         return res
 
     def _start(self, req, res):
-        ok = self._build(); self.active = ok
+        ok = self._build(); self.active = ok; self.descending = False
         res.success, res.message = ok, "started" if ok else "not ready (TF or joint states missing)"
         return res
 
@@ -216,9 +233,17 @@ class DualMarkerServoNode(Node):
         """Lower the servo target from the hover point to the grasp height (grasp_offset_z above the marker)."""
         if self.servo is None:
             res.success, res.message = False, "not started"; return res
+        ql, qr = self.q["left"], self.q["right"]
+        errs = [a.error(q) for a, q in zip(self.servo.arms, (ql, qr))]
+        tol = float(self.get_parameter("descend_tol").value)
+        if any(e is None for e in errs) or max(float(np.linalg.norm(e)) for e in errs) > tol:
+            msg = "not descending: hover error " + ("unknown" if any(e is None for e in errs) else
+                  " / ".join(f"{float(np.linalg.norm(e)) * 1000:.0f} mm" for e in errs)) + f" is above {tol * 1000:.0f} mm"
+            self.get_logger().warn(msg)
+            res.success, res.message = False, msg; return res
         for a in self.servo.arms:
             a.hover = np.array([0.0, 0.0, float(self.get_parameter("grasp_offset_z").value)])
-        self.active = True
+        self.active = True; self.descending = True
         res.success, res.message = True, "descending"
         return res
 
@@ -247,7 +272,7 @@ class DualMarkerServoNode(Node):
         lost = [] if not bool(self.get_parameter("track").value) else [
             s for s in SIDES if now - self.seen[s] > float(self.get_parameter("lost_timeout_s").value)]
         ql, qr = self.q["left"], self.q["right"]
-        if lost:    # the markers are static, so coast on the filtered estimate; give up only after lost_timeout_s
+        if lost and not self.descending:    # the markers are static, so coast on the filtered estimate; give up only after lost_timeout_s
             self._say(f"marker lost on {', '.join(lost)} for too long, holding"); return
         dql, dqr, info = self.servo.step(ql, qr, dt)
         if self.servo.done(ql, qr):
