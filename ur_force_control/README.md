@@ -45,6 +45,23 @@ Do **not** run the legacy `cartesian_impedance_controller` executable at the sam
 
 *Pure-Python admittance against a 20 kN/m wall with `selection:=[0,0,1]`: z is force-controlled and holds 5 N while x is position-controlled and slides 50 mm along the reference. Reproduce with `testing/plot_hybrid.py`; `testing/plot_hybrid.m` plots the same CSV in MATLAB or Octave.*
 
+![Hybrid motion in MuJoCo with force and x position graphs](../assets/hybrid_motion.gif)
+
+*MuJoCo closed loop (Cartesian impedance, gravity compensation, wrench estimate, admittance with `selection=[0,0,1]`): the tool presses a 20 kN/m wall at 5 N and slides 40 mm along x. The estimate reads 5.00 N and the true wall force settles at 5.6 N, the gap being estimator bias; x tracks the ramp within 0.1 mm. Reproduce with `MUJOCO_GL=osmesa python3.12 testing/mujoco_hybrid_gif.py --gif assets/hybrid_motion.gif`; `testing/mujoco_hybrid_loop.py` prints the numbers without rendering.*
+
+**Gazebo press test** (`testing/press_ab.py --pad-stiffness 20000`, 20 kN/m sprung plate, measured 19.7 kN/m). The rigid wall stopped every trial at the 60 N limit, so the plate stands in for a compliant surface.
+
+| Mode and setup | Trials passed | Steady force |
+|---|---|---|
+| position only | 0 of 10 | 39.7 N, peak 51 N |
+| admittance, damping 1000, mass 25 | 10 of 10 | 5.00 N, std 0.001 |
+| hybrid (z force, 20 mm slide in y), same gains | 10 of 10 | 5.00 N, y tracks within 0.26 mm |
+| hybrid, 15 ms latency, same gains | 0 of 4 | swings 2 Hz, +-2 N |
+| hybrid, damping 2000, mass 50, 0.3 N noise, latency 5 to 30 ms | 3 of 3 at each | std 0.02 to 0.11 N |
+| same gains, latency 40 ms | 0 of 3 | std about 1 N |
+
+Latency, not noise, causes the swing; doubling the damping halves the loop gain and the approach speed (2.5 mm/s). Three trials per latency, simulated delay only, nothing run on the real arm.
+
 ## Analysis figures
 
 Pure-Python press model (20 kN/m spring wall, 5 N target), no ROS or simulator. `python3 testing/plot_extra.py` writes PNGs to `assets/`; add `--paper --formats pdf,png --out assets/paper` for vector, colourblind-safe versions.

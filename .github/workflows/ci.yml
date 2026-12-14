@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-22.04
     container: ros:humble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         shell: bash
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-22.04
     container: ros:humble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install pytest
         shell: bash
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-22.04
     container: ros:humble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install tools
         shell: bash

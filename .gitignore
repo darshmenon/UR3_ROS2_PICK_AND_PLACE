@@ -22,3 +22,6 @@ outputs/
 todo_for_blog.md
 testing/_out/
 IDEAS_FROM_BLOGS.md
+
+MUJOCO_LOG.TXT
+assets/dual_servo_*_attempt.mp4

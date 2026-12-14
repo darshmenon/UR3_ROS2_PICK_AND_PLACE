@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 JOINTS = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
-STEP_NM = 3.0
+STEP_NM = 0.5
 STEP_JOINT = 2
 
 
@@ -167,6 +167,10 @@ def main():
         n.create_subscription(String, "/robot_description", lambda m: urdf.update(x=m.data),
                               QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                                          reliability=ReliabilityPolicy.RELIABLE))
+        from control_msgs.msg import JointTrajectoryControllerState
+        jtc = {}
+        n.create_subscription(JointTrajectoryControllerState, "/arm_controller/controller_state",
+                              lambda m: jtc.update(ref=list(m.reference.positions), out=list(m.output.positions or m.output.velocities)), 10)
         cmd_pub = n.create_publisher(Float64MultiArray, "/forward_command_controller_effort/commands", 10)
         traj_pub = n.create_publisher(JointTrajectory, "/arm_controller/joint_trajectory", 10)
         sw = n.create_client(SwitchController, "/controller_manager/switch_controller")
@@ -185,19 +189,25 @@ def main():
         if not sw.wait_for_service(timeout_sec=20):
             raise RuntimeError("switch_controller service missing")
 
-        def switch(on, off):
+        def switch(on, off, msg=None):
             req = SwitchController.Request()
             req.activate_controllers, req.deactivate_controllers = [on], [off]
             req.strictness = SwitchController.Request.BEST_EFFORT
             fut = sw.call_async(req)
             end = time.time() + 15
             while not fut.done() and time.time() < end:
-                rclpy.spin_once(n, timeout_sec=0.02)
+                if msg is not None:                    # keep the torque command flowing so the controller never sees zero
+                    cmd_pub.publish(msg)
+                rclpy.spin_once(n, timeout_sec=0.005)
             return fut.done() and fut.result().ok
 
         def q_now():
-            spin(0.3)
-            return np.array([state["q"].get(j, np.nan) for j in JOINTS])
+            for _ in range(20):                # joint_states can lag the sim start: never hand NaN to the model
+                spin(0.3)
+                q = np.array([state["q"].get(j, np.nan) for j in JOINTS])
+                if np.all(np.isfinite(q)):
+                    return q
+            raise RuntimeError("no finite /joint_states after 6 s")
 
         q_home = q_now()
         print(f"home pose {np.round(q_home, 3).tolist()}")
@@ -207,7 +217,7 @@ def main():
             M, g, *_ = model_terms(model, q0)
             tau = {"zero": np.zeros(6), "plus_g": g, "minus_g": -g, "step": g + np.eye(6)[STEP_JOINT] * STEP_NM}[ph]
             msg = Float64MultiArray(data=[float(x) for x in tau])
-            if not switch("forward_command_controller_effort", "arm_controller"):
+            if not switch("forward_command_controller_effort", "arm_controller", msg):
                 print(f"{ph}: switch to effort failed")
                 continue
             buf.clear()
@@ -220,12 +230,17 @@ def main():
                     t_on = buf[0][0]
                 if t_on is not None and state["stamp"] - t_on >= args.window:
                     break
-            switch("arm_controller", "forward_command_controller_effort")
+            back_ok = switch("arm_controller", "forward_command_controller_effort")
+            if not back_ok:
+                print(f"   {ph}: switch back to arm_controller failed")
             data = [b for b in buf if t_on is not None and b[0] >= t_on]
             t = np.array([b[0] for b in data])
             qs = np.array([b[1] for b in data])
             es = np.array([b[2] for b in data])
             obs = fit_accel(t, qs)
+            if len(qs):
+                print(f"   {ph}: moved {np.round(np.abs(qs[0] - q0), 3).tolist()} rad before the window; "
+                      f"start speed {np.round((qs[min(5, len(qs) - 1)] - qs[0]) / max(t[min(5, len(t) - 1)] - t[0], 1e-6), 2).tolist()} rad/s")
             pred = predict_accel((M, g), tau)
             v = verdict(obs, pred)
             for j, name in enumerate(JOINTS):
@@ -234,15 +249,26 @@ def main():
                 print(f"{ph:8s} {name:20s} {obs[j]:8.2f} {pred[j]:8.2f} {ratio:6.2f} {v[j]:>10s} {tau[j]:8.2f} {eff:9.2f}")
                 rows.append([ph, name, obs[j], pred[j], ratio, v[j], tau[j], eff, len(t)])
             # return home
+            if os.environ.get("EFF_FINE"):      # right after the switch back, before the home trajectory is sent
+                for k in range(15):
+                    spin(0.1)
+                    print(f"   +{(k + 1) * 0.1:.1f}s lift/elbow/wrist1 "
+                          f"{[round(state['q'].get(j, float('nan')), 2) for j in JOINTS[1:4]]}  "
+                          f"jtc reference {[round(x, 2) for x in jtc.get('ref', [])[1:4]]} output {[round(x, 2) for x in jtc.get('out', [])[1:4]]}")
             tr = JointTrajectory(joint_names=JOINTS)
             tr.points = [JointTrajectoryPoint(positions=[float(x) for x in q_home],
                                               time_from_start=Duration(seconds=5).to_msg())]
             for _ in range(5):
                 traj_pub.publish(tr)
                 spin(0.1)
-            spin(7.0)
+            for k in range(7):                 # trace the return: q and controller states once per second
+                spin(1.0)
+                print(f"   t+{k + 1}s q {np.round([state['q'].get(j, np.nan) for j in JOINTS], 2).tolist()}")
+            if os.environ.get("EFF_DEBUG"):
+                print(subprocess.run("ros2 control list_controllers", shell=True, capture_output=True, text=True,
+                                     env=dict(os.environ, ROS_DOMAIN_ID=str(args.domain))).stdout)
             err = float(np.max(np.abs(q_now() - q_home)))
-            print(f"   back home, max joint error {err:.3f} rad")
+            print(f"   back home, max joint error {err:.3f} rad; q now {np.round(q_now(), 2).tolist()}")
             if err > 0.1:
                 print("   did not return home; stopping so the next phase does not start from a different pose")
                 break
