@@ -7,7 +7,7 @@ tool tips get close.
 
 Params: base_frame (shared TF frame), left/right_marker_id, marker_size, hover_offset_z, left/right_marker_guess
 ([x,y,z] in base_frame, used for the initial look-down pose), grasp_offset_z, tool_heading, look_height, tcp_offset_xyz, min_tip_distance
-Services: /dual_marker_servo/look_down, /start, /descend, /stop   Topic: /dual_marker_servo/status
+Services: /dual_marker_servo/look_down, /start, /descend, /lift, /stop   Topic: /dual_marker_servo/status
 """
 import os
 import time
@@ -17,6 +17,7 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):   # ti
 
 import numpy as np
 import rclpy
+from rclpy.parameter import Parameter
 import tf2_ros
 from builtin_interfaces.msg import Duration
 from cv_bridge import CvBridge
@@ -30,7 +31,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from ur_visual_servo import ur3_kinematics as kin
 from ur_visual_servo.arm_clearance import stacked_distance
 from ur_visual_servo.dual_servo import ArmModel, ArmServo, DualServo
-from ur_visual_servo.marker_pose import detect_marker_poses
+from ur_visual_servo.marker_pose import detect_marker_poses, rvec_to_matrix
 from ur_visual_servo.marker_servo_node import _tf_to_matrix
 from ur_visual_servo.pbvs import rotation_error
 
@@ -46,7 +47,7 @@ class DualMarkerServoNode(Node):
         p("base_frame", "dual_mount"); p("left_marker_id", 0); p("right_marker_id", 1); p("marker_size", 0.10)
         p("hover_offset_z", 0.20); p("look_height", 0.30); p("tcp_offset_xyz", [0.0, 0.0, 0.145])
         p("left_marker_guess", [0.30, 0.20, 1.056]); p("right_marker_guess", [0.30, -0.20, 1.056])
-        p("grasp_offset_z", -0.03); p("left_tool_yaw", 0.0); p("right_tool_yaw", 0.0); p("tool_heading", 99.0); p("hold_orientation", True); p("min_tip_distance", 0.12); p("rate_hz", 20.0); p("lost_timeout_s", 6.0)
+        p("grasp_offset_z", -0.03); p("lift_z", 0.08); p("left_tool_yaw", 0.0); p("right_tool_yaw", 0.0); p("tool_heading", 99.0); p("hold_orientation", True); p("min_tip_distance", 0.12); p("rate_hz", 20.0); p("lost_timeout_s", 6.0); p("track", True)
         g = lambda n: self.get_parameter(n).value
         self.base = str(g("base_frame")); self.size = float(g("marker_size")); self.hover = float(g("hover_offset_z"))
         self.look_h = float(g("look_height")); self.tcp = np.array(g("tcp_offset_xyz"), dtype=float)
@@ -62,7 +63,9 @@ class DualMarkerServoNode(Node):
         self.seen = {s: 0.0 for s in SIDES}
         self.servo = None
         self.active = False
-        self.last = time.monotonic()
+        self.sim_t = 0.0
+        self.yaw_bar = {s: 0.0 for s in SIDES}   # bar heading seen in the markers, relative to the nominal (radians)
+        self.last = 0.0
         self.bridge = CvBridge()
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
@@ -78,6 +81,7 @@ class DualMarkerServoNode(Node):
         self.create_service(Trigger, "/dual_marker_servo/start", self._start)
         self.create_service(Trigger, "/dual_marker_servo/stop", self._stop)
         self.create_service(Trigger, "/dual_marker_servo/descend", self._descend)
+        self.create_service(Trigger, "/dual_marker_servo/lift", self._lift)
         self.create_timer(self.dt, self._tick)
         self.get_logger().info("dual marker servo ready")
 
@@ -89,10 +93,16 @@ class DualMarkerServoNode(Node):
         except Exception as e:
             self.get_logger().warn(f"whole-arm clearance guard unavailable, using tool-tip gap only: {e}")
 
+    def _now(self):
+        """Simulation seconds, from the joint-state stamps (the dual launch does not bridge /clock). Commands are spaced by
+        sim time, so a slow simulator does not make the trajectory controller restart every few ms of sim time."""
+        return self.sim_t
+
     def _say(self, t):
         self.status.publish(String(data=t))
 
     def _js(self, msg):
+        self.sim_t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         pos = dict(zip(msg.name, msg.position))
         for s in SIDES:
             names = [f"{s}_{j}" for j in kin.JOINT_NAMES]
@@ -122,13 +132,20 @@ class DualMarkerServoNode(Node):
             tf = self.tf_buffer.lookup_transform(self.base, f"{s}_camera_wrist_depth_optical_frame", rclpy.time.Time())
         except Exception:
             return
+        if not bool(self.get_parameter("track").value):
+            return
         poses = detect_marker_poses(self.bridge.imgmsg_to_cv2(msg, "bgr8"), self.K[s], self.dist[s], self.size)
         if self.ids[s] not in poses:
             self.get_logger().info(f"{s}: marker {self.ids[s]} not in view (saw ids {sorted(poses)})", throttle_duration_sec=5.0)
         if self.ids[s] in poses:
-            p = (_tf_to_matrix(tf) @ np.append(poses[self.ids[s]][1], 1.0))[:3]
+            Tm = _tf_to_matrix(tf)
+            p = (Tm @ np.append(poses[self.ids[s]][1], 1.0))[:3]
+            Rm = Tm[:3, :3] @ rvec_to_matrix(poses[self.ids[s]][0])
+            psi = float(np.arctan2(Rm[1, 0], Rm[0, 0]))         # marker x axis heading; the marker is square, so mod 90 degrees
+            yb = (psi + np.pi / 4) % (np.pi / 2) - np.pi / 4
+            self.yaw_bar[s] += 0.2 * (yb - self.yaw_bar[s])
             if self.servo.observe(s, p):
-                self.seen[s] = time.monotonic()
+                self.seen[s] = self._now()
             else:
                 self.get_logger().warn(f"{s}: marker measurement rejected by the filter gate at {p.round(3).tolist()}", throttle_duration_sec=5.0)
 
@@ -137,9 +154,18 @@ class DualMarkerServoNode(Node):
         m = ArmModel(tcp=lambda q: R @ kin.tcp_position(q, self.tcp) + t,
                      jacobian=lambda q: R @ kin.position_jacobian(q, self.tcp), lower=kin.LOWER, upper=kin.UPPER)
         if self.get_parameter("hold_orientation").value:
-            R_des = R @ kin.fk(self.q[s])[:3, :3]          # keep the attitude the arm has when servoing starts
+            heading = float(self.get_parameter("tool_heading").value)
+            if abs(heading) < 10.0:
+                def R_target():       # tool z down, tool x along the bar (nominal heading plus the yaw the markers show)
+                    h = heading + self.yaw_bar[s]
+                    x = np.array([np.cos(h), np.sin(h), 0.0]); z = np.array([0.0, 0.0, -1.0])
+                    return np.column_stack([x, np.cross(z, x), z])
+            else:
+                R_hold = R @ kin.fk(self.q[s])[:3, :3]     # keep the attitude the arm has when servoing starts
+                def R_target():
+                    return R_hold
             Rb = np.block([[R, np.zeros((3, 3))], [np.zeros((3, 3)), R]])
-            m.rot_error = lambda q: rotation_error(R @ kin.fk(q)[:3, :3], R_des)
+            m.rot_error = lambda q: rotation_error(R @ kin.fk(q)[:3, :3], R_target())
             m.jacobian6 = lambda q: Rb @ kin.pose_jacobian(q, self.tcp)
         return m
 
@@ -196,14 +222,30 @@ class DualMarkerServoNode(Node):
         res.success, res.message = True, "descending"
         return res
 
+    def _lift(self, req, res):
+        """Freeze the marker estimate and raise both hover targets by lift_z so the grasped bar comes up together."""
+        if self.servo is None:
+            res.success, res.message = False, "not started"; return res
+        self.set_parameters([Parameter("track", Parameter.Type.BOOL, False)])
+        lift = float(self.get_parameter("lift_z").value)
+        for a in self.servo.arms:
+            a.hover = np.array(a.hover, dtype=float) + np.array([0.0, 0.0, lift])
+        self.active = True
+        res.success, res.message = True, "lifting"
+        return res
+
     def _stop(self, req, res):
         self.active = False; res.success, res.message = True, "stopped"; return res
 
     def _tick(self):
         if not self.active or self.servo is None or any(self.q[s] is None for s in SIDES):
             return
-        now = time.monotonic(); dt = max(now - self.last, 1e-3); self.last = now
-        lost = [s for s in SIDES if now - self.seen[s] > float(self.get_parameter("lost_timeout_s").value)]
+        now = self._now()
+        if now - self.last < 0.8 * self.dt:      # nothing new in sim time yet (slow simulator): do not re-send
+            return
+        dt = min(max(now - self.last, 1e-3), 0.2); self.last = now
+        lost = [] if not bool(self.get_parameter("track").value) else [
+            s for s in SIDES if now - self.seen[s] > float(self.get_parameter("lost_timeout_s").value)]
         ql, qr = self.q["left"], self.q["right"]
         if lost:    # the markers are static, so coast on the filtered estimate; give up only after lost_timeout_s
             self._say(f"marker lost on {', '.join(lost)} for too long, holding"); return
@@ -212,7 +254,13 @@ class DualMarkerServoNode(Node):
             self._say("converged"); return
         for s, q, dq in (("left", ql, dql), ("right", qr, dqr)):
             self._send(s, q + dq * 2 * self.dt, 2 * self.dt)
-        e = [float(np.linalg.norm(a.error(q))) * 1000 for a, q in zip(self.servo.arms, (ql, qr))]
+        e = []
+        for a, q in zip(self.servo.arms, (ql, qr)):
+            err = a.error(q)
+            e.append(float("nan") if err is None else float(np.linalg.norm(err)) * 1000)
+        if any(np.isnan(v) for v in e):
+            self._say("waiting for both markers")
+            return
         dqn = [float(np.linalg.norm(d)) for d in (dql, dqr)]
         z = [float(a.m.tcp(q)[2]) for a, q in zip(self.servo.arms, (ql, qr))]
         tz = [float(a.target[2]) for a in self.servo.arms]

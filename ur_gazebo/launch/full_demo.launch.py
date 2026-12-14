@@ -54,6 +54,8 @@ def generate_launch_description():
         DeclareLaunchArgument("world",       default_value="colored_blocks.world",
                               description="Gazebo world file name."),
         DeclareLaunchArgument("robot_name",  default_value="ur"),
+        DeclareLaunchArgument("use_gazebo_gui", default_value="true", description="false = headless Gazebo server"),
+        DeclareLaunchArgument("use_rviz",       default_value="true", description="false = do not start RViz"),
         DeclareLaunchArgument("use_sim_time",default_value="true"),
         DeclareLaunchArgument("ur_type",     default_value="ur3"),
         DeclareLaunchArgument("gripper",     default_value=os.environ.get("UR_GRIPPER", "onrobot_rg2")),
@@ -112,6 +114,8 @@ def generate_launch_description():
             "use_sim_time":use_sim,
             "ur_type":     LaunchConfiguration("ur_type"),
             "gripper":     LaunchConfiguration("gripper"),
+            "use_gazebo_gui": LaunchConfiguration("use_gazebo_gui"),
+            "use_rviz":       LaunchConfiguration("use_rviz"),
         }.items(),
     )
 
