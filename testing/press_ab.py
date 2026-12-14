@@ -227,7 +227,8 @@ def run_trial(rig, fk, hover_q, mode, cfg, command_time, real=None):
         if z is None:
             abort = trial.aborted
             break
-        new = ik_step(fk, q, [pos[0], pos[1], z], TOOL_DOWN)
+        y_cmd = pos[1] + trial.y_offset(now - t0)
+        new = ik_step(fk, q, [pos[0], y_cmd, z], TOOL_DOWN)
         if new is None:
             abort = "IK failed"
             break
@@ -236,7 +237,7 @@ def run_trial(rig, fk, hover_q, mode, cfg, command_time, real=None):
         while pending and pending[0][0] <= now:       # commands reach the controller after the latency
             rig.send(pending.popleft()[1], command_time)
         qm = rig.q + (real.rng.normal(0.0, real.joint_noise, 6) if real is not None and real.joint_noise else 0.0)
-        commands.append((now - t0, z, force, fk(qm)[0][2]))
+        commands.append((now - t0, z, force, fk(qm)[0][2], y_cmd - pos[1], fk(qm)[0][1] - pos[1]))
         rig.joint_log.append([now - t0] + [float(v) for v in rig.q])
     rig.send(hover_q, 2.0)                            # leave the face at once, also after an abort
     rig.sleep(2.5)
@@ -301,7 +302,7 @@ def check_args(args, cfg):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--trials", type=int, default=10, help="trials per mode")
-    ap.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
+    ap.add_argument("--modes", nargs="+", default=["position", "admittance"], choices=MODES)
     ap.add_argument("--f-target", type=float, default=PressConfig.f_target)
     ap.add_argument("--mass", type=float, default=PressConfig.mass)
     ap.add_argument("--damping", type=float, default=PressConfig.damping)
@@ -375,7 +376,7 @@ def main():
                 print("free disk below 6 GB, stopping")
                 break
             commands, times, forces, abort, limited = run_trial(rig, fk, hover_q, mode, cfg, args.command_time, real)
-            write_csv(out / f"trial_{i:02d}_{mode}.csv", ["t", "z_cmd", "force_n", "z_measured"], commands)
+            write_csv(out / f"trial_{i:02d}_{mode}.csv", ["t", "z_cmd", "force_n", "z_measured", "y_cmd", "y_measured"], commands)
             write_csv(out / f"force_{i:02d}_{mode}.csv", ["t", "force_n"], zip(times, forces))
             write_csv(out / f"joints_{i:02d}_{mode}.csv", ["t"] + JOINTS, rig.joint_log)
             m = metrics(times, forces, cfg, aborted=abort)

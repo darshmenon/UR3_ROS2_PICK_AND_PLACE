@@ -235,3 +235,16 @@ def test_check_args_rejects_unusable_settings_before_launching(flag, value):
     setattr(args, flag, value)
     cfg = PressConfig(f_target=args.f_target, mass=args.mass, damping=args.damping)
     assert press_ab.check_args(args, cfg), (flag, value)
+
+
+def test_hybrid_slides_y_while_z_holds_force():
+    cfg = PressConfig()
+    h, a = PressTrial("hybrid", cfg), PressTrial("admittance", cfg)
+    assert h.y_offset(0.0) == 0.0 and h.y_offset(cfg.slide_start) == 0.0       # no slide before slide_start
+    assert h.y_offset(cfg.duration) == pytest.approx(cfg.slide)                # full slide at the end
+    assert h.y_offset(cfg.duration + 5) == pytest.approx(cfg.slide)            # clamped past the end
+    mid = h.y_offset((cfg.slide_start + cfg.duration) / 2)
+    assert 0.0 < mid < cfg.slide
+    assert a.y_offset(cfg.duration) == 0.0 and PressTrial("position", cfg).y_offset(cfg.duration) == 0.0
+    for t in np.arange(0.0, 2.0, 0.01):                                        # same z law as plain admittance
+        assert h.step(t, 0.01, 3.0, 0.0) == pytest.approx(a.step(t, 0.01, 3.0, 0.0))

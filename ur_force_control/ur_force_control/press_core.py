@@ -13,7 +13,7 @@ import numpy as np
 
 from ur_force_control.admittance import Admittance
 
-MODES = ("position", "admittance")
+MODES = ("position", "admittance", "hybrid")   # hybrid: admittance on z, position-controlled slide along y
 MAX_DT = 0.02
 
 
@@ -30,6 +30,8 @@ class PressConfig:
     stale_after: float = 0.1       # s without a force sample ends the trial
     duration: float = 15.0         # s of sim time per trial
     window: float = 3.0            # s at the end of the trial used for the steady force
+    slide: float = 0.02            # hybrid mode: m slid along y while pressing
+    slide_start: float = 6.0       # hybrid mode: s when the slide begins, after contact has settled
 
     @property
     def speed(self):
@@ -58,6 +60,13 @@ class PressTrial:
         self.adm = Admittance(mass=np.full(3, cfg.mass), damping=np.full(3, cfg.damping), stiffness=np.zeros(3),
                               max_speed=cfg.speed)
         self.adm.reset([0.0, 0.0, self.z])
+
+    def y_offset(self, t):
+        """Position-axis reference of the hybrid mode: a ramp along y from slide_start to the end of the trial."""
+        c = self.cfg
+        if self.mode != "hybrid":
+            return 0.0
+        return c.slide * min(max((t - c.slide_start) / (c.duration - c.slide_start), 0.0), 1.0)
 
     def step(self, t, dt, force, force_age):
         """`force`: mean contact force since the last tick; `force_age`: seconds since the newest sample."""
