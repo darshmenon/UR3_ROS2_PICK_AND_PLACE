@@ -10,9 +10,12 @@ Ranked by value for the cost. Cost: S = under 1 h, no sim; M = one sim run; L = 
 7. [done 2026-12-10] Padding A/B RG2 cube n=3: pad0 2/3 pick&place (67%), pad6 3/3 (100%). CSVs `testing/_out/padding_pad{0,6}_rg2_cube.csv`.
 8. [done 2026-12-10] summarise and make_report print the success criterion with every table.
 9. [parked 2026-12-11] RG6: approach_object_min/max bumped 0.08/0.35 → 0.12/0.40 for torso/camera-pole clearance. Structural reach vs torso on close cylinders (x~0.22–0.28) is still a geometry limit, not an IK-budget bug — park until a sim probe; not worth more design without numbers.
-10. [S, done offline 2026-12-11] Doctor harness: `testing/doctor_run.py` + `test_doctor_run.py` (8 pass). `ready` = armdoc; `score` = object_success + optional trajlens/forcetrace. Uncommitted.
-11. [S, next] Wire `doctor_run score` into benchmark trial loops; add test to CI; live `ready` when domain free.
-12. [M/L, outside repo] Finish `sim-parity-check`; consider `graspdoc` for false-success/tip/empty-grasp (armdoc gap). Skip new pick-and-place / VLA monorepos.
+10. [S, done offline 2026-12-11] Doctor harness: `testing/doctor_run.py` + `test_doctor_run.py` (8 pass). `ready` = armdoc; `score` = object_success + optional trajlens/forcetrace.
+11. [S, done offline 2026-12-11] `doctor_run score` wired into benchmark trial loops and CI test list. Left: live `ready` when domain 91 is free.
+12. [M/L, outside repo] Finish `sim-parity-check`; `graspdoc` now exists as its own repo (false-success/tip/empty-grasp, Apache-2.0) and is linked in the README; `testing/doctor_run.py` already has a graspdoc subcommand over a benchmark CSV (needs ~/graspdoc and ~/shared_judge); not yet run on a real benchmark CSV. Skip new pick-and-place / VLA monorepos.
+13. [M, open 2026-12-14] Dual marker servo in Gazebo: look-down height fallback, descend gate and lost-marker coasting added offline (not run in sim). Left: hover not settling (50/34 mm), grip check before lift, rerun when the sim is free.
+
+14. [S, done 2026-12-18] README top: pitch, 3-command quickstart, feature table, graspdoc in the standalone tools table, link to pickplace-rl-mobile-manipulator. Doc only, uncommitted. Claim checked: the behaviour tree is py_trees, not BehaviorTree.CPP.
 
 Headless check 2026-12-10 (domain 91, colored_blocks, 2F-85): point cloud → `box_0` collision OK; one MTC execute logged `ExecuteTaskSolution result: action_code=4 moveit_error=1 planned_duration=22.03s arm_waypoints=200`, false-success residual 0.0076 rad, then "Task executed successfully". Nothing committed.
 

@@ -3,8 +3,33 @@
 
 Blog post (dev journey, engineering details): [How I'm Building an Autonomous Pick-and-Place System with ROS 2 Jazzy and Gazebo Harmonic](https://medium.com/@darshmenon02/how-i-am-building-an-autonomous-pick-and-place-system-with-ros-2-jazzy-and-gazebo-harmonic-6474cbcc8dc7)
 
-UR3 + Robotiq 2-Finger Gripper on **ROS 2 Humble** + **Gazebo Harmonic**: URDF/ros2_control, MoveIt Task Constructor pick-and-place (top-down grasps), colour/depth and VLM detection, a prototype LLM task planner (Ollama), RL (SAC), and demo recording for behavior cloning.
+A UR3 arm with a choice of four grippers, picking and placing objects in **Gazebo Harmonic** on **ROS 2 Humble**. MoveIt Task Constructor plans top-down grasps from a depth point cloud, and the same arm can instead be driven by a colour detector, a behaviour tree, a prototype LLM planner (Ollama) or an RL policy. The repository is a working testbed for comparing those ways of choosing the next motion on one simulated robot, with demo recording for behaviour cloning. The simulation is the only target; nothing here has been run on a real UR3.
+
 **New here? Start with [Full MTC Pick-and-Place Demo](#full-mtc-pick-and-place-demo)** — one command to run.
+
+### Quickstart
+
+After the dependencies in [Installation](#installation) are installed:
+
+```bash
+git clone https://github.com/darshmenon/UR3_ROS2_PICK_AND_PLACE.git && cd UR3_ROS2_PICK_AND_PLACE
+GZ_VERSION=harmonic colcon build --symlink-install --cmake-args -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+source install/setup.bash && bash ur_mtc_pick_place_demo/scripts/robot.sh   # add USE_GAZEBO_GUI=false for headless
+```
+
+### What is in it
+
+| Feature | What it is here | Where |
+|---|---|---|
+| MoveIt 2 and MoveIt Task Constructor | MTC source vendored in `src/moveit_task_constructor/`; top-down pick and place planned from the depth cloud | [MTC setup](#moveit-task-constructor-setup), [launch](#launch-instructions) |
+| Gazebo Harmonic | ros2_control with `gz_ros2_control` built from source (the apt package targets Fortress) | [Installation](#installation) |
+| Grippers | Robotiq 2F-85, 2F-140, OnRobot RG2 and RG6, chosen with `UR_GRIPPER` | [Supported grippers](#supported-grippers) |
+| Behaviour tree | `ur_bt_planner`, built on `py_trees` (not BehaviorTree.CPP) | [Behavior tree planner](#behavior-tree-task-planner-ur_bt_planner) |
+| LLM commands | Prototype planner through Ollama, `brain:=llm`; it does not use MTC | [Full autonomous pipeline](#full-autonomous-pipeline) |
+| Reinforcement learning | SAC training in MuJoCo with a curriculum and domain randomisation, and a path to deploy in Gazebo; no scored policy is claimed here | [UR3 RL (SAC)](#ur3-reinforcement-learning-sac) |
+| Dual arm, force control, grasp detection, conveyor | Separate packages (`ur_dual_coordination`, `ur_force_control`, `ur_grasp`, `ur_conveyor`) | [Dual-arm support](#dual-arm-support) |
+
+Related: the same idea of a classical controller as reference with learned policies measured against it, on a mobile base, is in [pickplace-rl-mobile-manipulator](https://github.com/darshmenon/pickplace-rl-mobile-manipulator).
 
 <details>
 <summary><strong>Table of Contents</strong></summary>
@@ -81,6 +106,7 @@ Small tools that work on any ROS 2 arm, not only this one. They are separate rep
 | [armchaos](https://github.com/darshmenon/armchaos) | Does my arm software notice bad joint data? (simulation and test setups only: it corrupts a copy of the topic and can switch a controller off) |
 | [forcetrace](https://github.com/darshmenon/forcetrace) | Did the press or insertion work, or jam, and how hard did it push? |
 | [trajlens](https://github.com/darshmenon/trajlens) | Is this arm motion smooth and within limits? |
+| [graspdoc](https://github.com/darshmenon/graspdoc) | A pick-and-place trial says success (or failed): what really happened? Reads one trial record and names the failure, no ROS or simulator needed. |
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -532,7 +558,7 @@ In the handover the left arm lifts, the right arm takes hold, then the left lets
 
 ### Marker visual servoing
 
-Two arms find an object by sight and pick it up together. Each wrist camera spots an ArUco marker on its end of a bar and steers the gripper to it. The arms arrive together and keep clear of each other. Built from a Kalman filter, position-based visual servoing, damped least-squares IK, arrival-time sync and a whole-arm distance guard.
+Goal: two arms find an object by sight and pick it up together. Each wrist camera spots an ArUco marker on its end of a bar and steers the gripper to it. The arms arrive together and keep clear of each other. Built from a Kalman filter, position-based visual servoing, damped least-squares IK, arrival-time sync and a whole-arm distance guard.
 
 <p align="center"><img src="assets/gifs/dual_marker_servo.gif" alt="Two UR3 arms servoing to two ArUco markers from their wrist cameras" width="560"></p>
 
@@ -554,6 +580,10 @@ Progress:
 | Lift it together | done, 8 cm or more, under 15 degrees of tilt | in progress |
 
 MuJoCo: 20 of 20 at 2 mm and 6 mm marker noise, and with the bar moved up to 3 cm. Gazebo: single runs. Run: `python3.12 testing/mujoco_dual_lift.py [--gif out.gif]`.
+
+<p align="center"><img src="assets/gifs/single_marker_approach.gif" alt="One UR3 finding a marker on a cube with its wrist camera and descending onto it" width="560"></p>
+
+*Single arm, Gazebo, one run, 4x speed: finds the marker with the wrist camera, squares the gripper to the cube and descends. This clip stops before the grasp. In separate runs with the OnRobot RG2 the cube was lifted in 2 of 3, but it slipped out of the grip later, so grasping is not reliable.*
 
 Details in [`ur_visual_servo/README.md`](ur_visual_servo/README.md); the ROS-free modules are also in [marker-servo](https://github.com/darshmenon/marker-servo).
 
