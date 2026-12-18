@@ -26,6 +26,7 @@ install(PROGRAMS
   ur_force_control/peg_in_hole_task.py
   ur_force_control/wrench_filter_node.py
   ur_force_control/admittance_node.py
+  ur_force_control/position_admittance_node.py
   ur_force_control/current_to_torque_node.py
   ur_force_control/payload_node.py
   DESTINATION lib/${PROJECT_NAME}

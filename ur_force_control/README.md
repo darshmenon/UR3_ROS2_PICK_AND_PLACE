@@ -62,6 +62,8 @@ Do **not** run the legacy `cartesian_impedance_controller` executable at the sam
 
 Latency, not noise, causes the swing; doubling the damping halves the loop gain and the approach speed (2.5 mm/s). Three trials per latency, simulated delay only, nothing run on the real arm.
 
+**Position-interface press for a real arm** (`position_admittance_node.py`, launch `position_admittance.launch.py`). Admittance on z with IK and joint commands to the trajectory controller: no controller switch, no effort command. Dry run by default (publishes nothing); live it holds `f_target` (default 2 N) and stops on stale force, force above `abort_force` (10 N), the depth limit, an IK failure, or an arm that lags its command by more than `follow_tol`. In Gazebo on the 20 kN/m pad (`testing/position_admittance_sim.py`): dry run left the arm still (0.0 mm); live held 2.00 N (std 0.08 N) over the last 3 s with a 7.1 N peak at first contact, then retreated. One run each, simulation only; the ROS wiring is checked there, the real UR topics (`scaled_joint_trajectory_controller`, your F/T topic) and a real surface are not.
+
 ## Analysis figures
 
 Pure-Python press model (20 kN/m spring wall, 5 N target), no ROS or simulator. `python3 testing/plot_extra.py` writes PNGs to `assets/`; add `--paper --formats pdf,png --out assets/paper` for vector, colourblind-safe versions.

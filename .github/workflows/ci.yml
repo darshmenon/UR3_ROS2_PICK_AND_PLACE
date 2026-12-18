@@ -67,7 +67,7 @@ jobs:
             testing/test_payload.py testing/test_wrench_conditioner.py testing/test_admittance.py \
             testing/test_lift_together.py testing/test_demo_lint.py testing/test_two_pick.py \
             testing/test_object_success.py testing/test_trials_ran.py testing/test_trial_trace.py \
-            testing/test_audit_results.py testing/test_triton_stub.py testing/test_make_report.py testing/test_scene_audit.py testing/test_effort_diagnostic.py testing/test_doctor_run.py testing/test_controller_handoff.py testing/test_visual_servo_tools.py testing/test_dual_servo.py testing/test_record_joints.py
+            testing/test_audit_results.py testing/test_triton_stub.py testing/test_make_report.py testing/test_scene_audit.py testing/test_effort_diagnostic.py testing/test_doctor_run.py testing/test_controller_handoff.py testing/test_position_admittance.py testing/test_visual_servo_tools.py testing/test_dual_servo.py testing/test_record_joints.py
 
   gripper-urdf:
     runs-on: ubuntu-22.04
