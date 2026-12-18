@@ -131,12 +131,12 @@ now supported — see dual_ur.gazebo.launch.py.
     <xacro:ur_ros2_control
       name="left_ur"
       prefix="left_"
-      initial_positions_file="$(find moveit_config)/config/initial_positions.yaml"
+      initial_positions_file="$(find moveit_config)/config/dual_initial_positions.yaml"
       gripper="$(arg gripper)"/>
     <xacro:ur_ros2_control
       name="right_ur"
       prefix="right_"
-      initial_positions_file="$(find moveit_config)/config/initial_positions.yaml"
+      initial_positions_file="$(find moveit_config)/config/dual_initial_positions.yaml"
       gripper="$(arg gripper)"/>
 
     <xacro:load_gazebo_sim_ros2_control_plugin

@@ -30,8 +30,8 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from ur_visual_servo import ur3_kinematics as kin
 from ur_visual_servo.arm_clearance import stacked_distance
-from ur_visual_servo.dual_servo import ArmModel, ArmServo, DualServo
-from ur_visual_servo.marker_pose import detect_marker_poses, rvec_to_matrix
+from ur_visual_servo.dual_servo import ArmModel, ArmServo, DualServo, grip_reason
+from ur_visual_servo.marker_pose import consistent_sample, detect_marker_poses, rvec_to_matrix
 from ur_visual_servo.marker_servo_node import _tf_to_matrix
 from ur_visual_servo.pbvs import rotation_error
 
@@ -48,6 +48,7 @@ class DualMarkerServoNode(Node):
         p("hover_offset_z", 0.20); p("look_height", 0.22); p("descend_tol", 0.015); p("tcp_offset_xyz", [0.0, 0.0, 0.145])
         p("left_marker_guess", [0.30, 0.20, 1.056]); p("right_marker_guess", [0.30, -0.20, 1.056])
         p("grasp_offset_z", -0.03); p("lift_z", 0.08); p("left_tool_yaw", 0.0); p("right_tool_yaw", 0.0); p("tool_heading", 99.0); p("hold_orientation", True); p("min_tip_distance", 0.12); p("rate_hz", 20.0); p("lost_timeout_s", 6.0); p("track", True)
+        p("require_grip", True); p("grip_open_below", 0.08); p("grip_empty_above", 0.72); p("grip_joint", "finger_joint")
         g = lambda n: self.get_parameter(n).value
         self.base = str(g("base_frame")); self.size = float(g("marker_size")); self.hover = float(g("hover_offset_z"))
         self.look_h = float(g("look_height")); self.tcp = np.array(g("tcp_offset_xyz"), dtype=float)
@@ -61,6 +62,8 @@ class DualMarkerServoNode(Node):
         self.dist = {s: None for s in SIDES}
         self.cal = {s: None for s in SIDES}       # (R, t): shared frame <- DH base frame
         self.seen = {s: 0.0 for s in SIDES}
+        self.samples = {s: [] for s in SIDES}
+        self.finger = {s: None for s in SIDES}
         self.servo = None
         self.active = False
         self.descending = False   # below the hover point the markers leave the wrist cameras' view, so keep going on the estimate
@@ -83,6 +86,7 @@ class DualMarkerServoNode(Node):
         self.create_service(Trigger, "/dual_marker_servo/stop", self._stop)
         self.create_service(Trigger, "/dual_marker_servo/descend", self._descend)
         self.create_service(Trigger, "/dual_marker_servo/lift", self._lift)
+        self.create_service(Trigger, "/dual_marker_servo/hold", self._hold)
         self.create_timer(self.dt, self._tick)
         self.get_logger().info("dual marker servo ready")
 
@@ -109,6 +113,9 @@ class DualMarkerServoNode(Node):
             names = [f"{s}_{j}" for j in kin.JOINT_NAMES]
             if all(n in pos for n in names):
                 self.q[s] = np.array([pos[n] for n in names])
+            finger = pos.get(f"{s}_{self.get_parameter('grip_joint').value}")
+            if finger is not None:
+                self.finger[s] = float(finger)
 
     def _info(self, s, msg):
         self.K[s] = np.array(msg.k, dtype=float).reshape(3, 3); self.dist[s] = np.array(msg.d, dtype=float)
@@ -145,10 +152,17 @@ class DualMarkerServoNode(Node):
             psi = float(np.arctan2(Rm[1, 0], Rm[0, 0]))         # marker x axis heading; the marker is square, so mod 90 degrees
             yb = (psi + np.pi / 4) % (np.pi / 2) - np.pi / 4
             self.yaw_bar[s] += 0.2 * (yb - self.yaw_bar[s])
-            if self.servo.observe(s, p):
+            guess = self.guess[s]
+            if float(np.linalg.norm(p - guess)) > 0.08 or abs(float(p[2] - guess[2])) > 0.035:
+                self.get_logger().warn(f"{s}: marker measurement far from the guess at {p.round(3).tolist()}", throttle_duration_sec=5.0)
+                return
+            accepted, self.samples[s] = consistent_sample(self.samples[s], p)
+            if accepted is None:
+                return
+            if self.servo.observe(s, accepted):
                 self.seen[s] = self._now()
             else:
-                self.get_logger().warn(f"{s}: marker measurement rejected by the filter gate at {p.round(3).tolist()}", throttle_duration_sec=5.0)
+                self.get_logger().warn(f"{s}: marker measurement rejected by the filter gate at {accepted.round(3).tolist()}", throttle_duration_sec=5.0)
 
     def _model(self, s):
         R, t = self.cal[s]
@@ -166,7 +180,10 @@ class DualMarkerServoNode(Node):
                 def R_target():
                     return R_hold
             Rb = np.block([[R, np.zeros((3, 3))], [np.zeros((3, 3)), R]])
-            m.rot_error = lambda q: rotation_error(R @ kin.fk(q)[:3, :3], R_target())
+            held = {"R": None}
+            m.held = held
+            m.rot_error = lambda q, held=held, R=R, R_target=R_target: rotation_error(
+                R @ kin.fk(q)[:3, :3], held["R"] if held["R"] is not None else R_target())
             m.jacobian6 = lambda q: Rb @ kin.pose_jacobian(q, self.tcp)
         return m
 
@@ -225,7 +242,16 @@ class DualMarkerServoNode(Node):
         return res
 
     def _start(self, req, res):
+        self.set_parameters([Parameter("track", Parameter.Type.BOOL, True)])
         ok = self._build(); self.active = ok; self.descending = False
+        self.samples = {s: [] for s in SIDES}
+        if self.servo is not None:
+            for a in self.servo.arms:
+                a.hover = np.array([0.0, 0.0, self.hover])
+                a.lifting = False
+                a.lift_goal = None
+                if getattr(a.m, "held", None) is not None:
+                    a.m.held["R"] = None
         res.success, res.message = ok, "started" if ok else "not ready (TF or joint states missing)"
         return res
 
@@ -243,20 +269,55 @@ class DualMarkerServoNode(Node):
             res.success, res.message = False, msg; return res
         for a in self.servo.arms:
             a.hover = np.array([0.0, 0.0, float(self.get_parameter("grasp_offset_z").value)])
+        # Keep the hover estimate. Closing and contact move the markers, and chasing them pulls the grasp off the bar.
+        self.set_parameters([Parameter("track", Parameter.Type.BOOL, False)])
         self.active = True; self.descending = True
+        for a in self.servo.arms:
+            a.lifting = False
+            a.lift_goal = None
+            if getattr(a.m, "held", None) is not None:
+                a.m.held["R"] = None
         res.success, res.message = True, "descending"
         return res
+
+    def _grip_reason(self):
+        """None when both fingers are holding something, otherwise why the lift should not start."""
+        lo = float(self.get_parameter("grip_open_below").value)
+        hi = float(self.get_parameter("grip_empty_above").value)
+        return grip_reason({s: self.finger[s] for s in SIDES}, lo, hi)
 
     def _lift(self, req, res):
         """Freeze the marker estimate and raise both hover targets by lift_z so the grasped bar comes up together."""
         if self.servo is None:
             res.success, res.message = False, "not started"; return res
+        if bool(self.get_parameter("require_grip").value):
+            why = self._grip_reason()
+            if why:
+                res.success, res.message = False, "not lifting: " + why
+                self.get_logger().warn(res.message)
+                return res
         self.set_parameters([Parameter("track", Parameter.Type.BOOL, False)])
         lift = float(self.get_parameter("lift_z").value)
-        for a in self.servo.arms:
-            a.hover = np.array(a.hover, dtype=float) + np.array([0.0, 0.0, lift])
+        ql, qr = self.q["left"], self.q["right"]
+        if ql is None or qr is None:
+            res.success, res.message = False, "not lifting: joint state missing"
+            return res
+        for s, a, q in zip(SIDES, self.servo.arms, (ql, qr)):
+            a.lifting = True
+            # Raise from the grasped pose. Moving back onto the marker XY while the fingers hold pulls the bar sideways.
+            a.lift_goal = np.asarray(a.m.tcp(q), dtype=float) + np.array([0.0, 0.0, lift])
+            if getattr(a.m, "held", None) is not None:
+                R, _t = self.cal[s]
+                a.m.held["R"] = R @ kin.fk(q)[:3, :3]
         self.active = True
         res.success, res.message = True, "lifting"
+        return res
+
+    def _hold(self, req, res):
+        """Stop commanding and ignore later marker motion so the fingers can close on a still pose."""
+        self.set_parameters([Parameter("track", Parameter.Type.BOOL, False)])
+        self.active = False
+        res.success, res.message = True, "holding"
         return res
 
     def _stop(self, req, res):
@@ -279,10 +340,11 @@ class DualMarkerServoNode(Node):
             self._say("converged"); return
         for s, q, dq in (("left", ql, dql), ("right", qr, dqr)):
             self._send(s, q + dq * 2 * self.dt, 2 * self.dt)
-        e = []
+        e, exyz = [], []
         for a, q in zip(self.servo.arms, (ql, qr)):
             err = a.error(q)
             e.append(float("nan") if err is None else float(np.linalg.norm(err)) * 1000)
+            exyz.append(None if err is None else np.asarray(err, dtype=float) * 1000)
         if any(np.isnan(v) for v in e):
             self._say("waiting for both markers")
             return
@@ -290,8 +352,11 @@ class DualMarkerServoNode(Node):
         z = [float(a.m.tcp(q)[2]) for a, q in zip(self.servo.arms, (ql, qr))]
         tz = [float(a.target[2]) for a in self.servo.arms]
         self._say(f"servoing, error left {e[0]:.1f} mm right {e[1]:.1f} mm, tip gap {info['distance'] * 1000:.0f} mm")
-        self.get_logger().info(f"diag |dq| {dqn[0]:.3f}/{dqn[1]:.3f} scales {np.round(info['scales'], 2).tolist()} guard {info['guard']:.2f} "
-                               f"tcp z {z[0]:.3f}/{z[1]:.3f} target z {tz[0]:.3f}/{tz[1]:.3f}", throttle_duration_sec=2.0)
+        self.get_logger().info(
+            f"diag |dq| {dqn[0]:.3f}/{dqn[1]:.3f} scales {np.round(info['scales'], 2).tolist()} guard {info['guard']:.2f} "
+            f"tcp z {z[0]:.3f}/{z[1]:.3f} target z {tz[0]:.3f}/{tz[1]:.3f} "
+            f"err mm L {np.round(exyz[0], 1).tolist()} R {np.round(exyz[1], 1).tolist()}",
+            throttle_duration_sec=2.0)
 
 
 def main(args=None):

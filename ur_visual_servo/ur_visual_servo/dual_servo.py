@@ -35,15 +35,29 @@ class ArmServo:
         self.gain, self.v_max, self.null_gain, self.dq_max, self.tol = gain, v_max, null_gain, dq_max, tolerance
         self.kf = kalman or PositionKalman(static=True)   # servo targets (markers on a fixed object) do not move
         self.rot_gain, self.w_max, self.rot_damping = rot_gain, w_max, rot_damping
+        self.lifting = False
+        self.lift_goal = None
+        self.rejects, self.reset_after = 0, 10
 
     def observe(self, marker_world) -> bool:
-        return self.kf.update(marker_world)
+        """Fuse a measurement. After `reset_after` rejections in a row the target is taken to have moved: start over there."""
+        if self.kf.update(marker_world):
+            self.rejects = 0
+            return True
+        self.rejects += 1
+        if self.rejects < self.reset_after or not np.all(np.isfinite(marker_world)):
+            return False
+        self.kf.reset(marker_world)
+        self.rejects = 0
+        return True
 
     def predict(self, dt: float):
         self.kf.predict(dt)
 
     @property
     def target(self):
+        if self.lift_goal is not None:
+            return self.lift_goal
         return None if not self.kf.initialised else self.kf.position + self.hover
 
     def error(self, q) -> Optional[np.ndarray]:
@@ -65,17 +79,45 @@ class ArmServo:
         if self.target is None or self.done(q):
             return np.zeros_like(q)
         v = pbvs_twist(self.m.tcp(q), self.target, gain=self.gain, v_max=self.v_max)[:3]
-        if self.m.rot_error is not None and self.m.jacobian6 is not None:
+        if self.lifting:
+            # Rise straight up. Correcting XY while the pads hold pulls the bar out of the grasp.
+            v = np.array([0.0, 0.0, float(v[2])])
+        # A high hover that also holds tool attitude settles ~30 mm short: the 6D solve
+        # cannot take the last position step at that pose. Track position only until the
+        # target drops toward the object, then hold attitude for the grasp.
+        # Hold attitude near the object and while lifting, so the pads stay flat on the bar.
+        # A high hover that also holds tool attitude settles short of the target, so that phase is position only.
+        hold = (self.m.rot_error is not None and self.m.jacobian6 is not None
+                and (self.lifting or float(self.hover[2]) <= 0.10))
+        if hold:
             w = self.rot_gain * self.m.rot_error(q)     # gentle: a soft hold, position stays the main task
             nw = float(np.linalg.norm(w))
             if nw > self.w_max:
                 w *= self.w_max / nw
             J6 = self.m.jacobian6(q)
             dq = dls_step(J6, np.concatenate([v, w]), damping=max(damping_for(J6), self.rot_damping), dq_max=self.dq_max)
+            if self.lifting:
+                dq = dq * 0.18
             return dq * speed_scale
         dq = dls_step(self.m.jacobian(q), v, q, self.m.lower, self.m.upper,
                       null_gain=self.null_gain, dq_max=self.dq_max)
+        if self.lifting:
+            dq = dq * 0.18
         return dq * speed_scale
+
+
+def grip_reason(finger: dict, open_below: float, empty_above: float) -> Optional[str]:
+    """None when every finger is holding something, otherwise why the lift should not start."""
+    missing = [s for s, v in finger.items() if v is None]
+    if missing:
+        return "finger joint state missing for " + ", ".join(missing)
+    empty = [s for s, v in finger.items() if v >= empty_above]
+    if empty:
+        return "closed on nothing: " + ", ".join(f"{s} finger {finger[s]:.2f}" for s in empty)
+    opened = [s for s, v in finger.items() if v <= open_below]
+    if opened:
+        return "still open: " + ", ".join(f"{s} finger {finger[s]:.2f}" for s in opened)
+    return None
 
 
 def arrival_scales(etas, min_scale: float = 0.1):
@@ -123,6 +165,13 @@ class DualServo:
         if self.sync and all(active):
             scales = arrival_scales([a.eta(q) for a, q in zip(self.arms, (ql, qr))], self.min_scale)
         dql, dqr = (a.step(q, s) for a, q, s in zip(self.arms, (ql, qr), scales))
+        if all(getattr(a, "lifting", False) for a in self.arms):
+            z_left = float(self.arms[0].m.tcp(ql)[2])
+            z_right = float(self.arms[1].m.tcp(qr)[2])
+            if z_left > z_right + 0.006:
+                dql = dql * 0.15
+            elif z_right > z_left + 0.006:
+                dqr = dqr * 0.15
         guard, dist = 1.0, None
         if self.min_distance is not None:
             dist = float(self.min_distance(ql, qr))

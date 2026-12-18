@@ -6,7 +6,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ur_visual_servo"))
 from ur_visual_servo import ur3_kinematics as kin  # noqa: E402
 from ur_visual_servo.dual_servo import (ArmModel, ArmServo, DualServo, arrival_scales,  # noqa: E402
-                                        distance_scale)
+                                        distance_scale, grip_reason)
 
 Q0 = np.array([0.0, -1.2, 1.6, -1.9, -1.57, 0.0])
 BASES = {"left": np.array([0.0, 0.3, 0.0]), "right": np.array([0.0, -0.3, 0.0])}
@@ -90,6 +90,28 @@ def test_distance_guard_holds_arms_when_too_close():
         assert (not dql.any() and not dqr.any()) == expect_held
 
 
+def test_lift_goal_overrides_the_marker_target():
+    arm = ArmServo(model("left"), hover=(0, 0, 0.0))
+    arm.observe(kin.tcp_position(Q0) + BASES["left"] + np.array([0.05, 0.0, 0.0]))
+    goal = kin.tcp_position(Q0) + BASES["left"] + np.array([0.0, 0.0, 0.08])
+    arm.lift_goal = goal
+    assert np.allclose(arm.target, goal)
+    arm.lift_goal = None
+    assert arm.target[0] > goal[0]
+
+
+def test_lift_step_does_not_chase_a_sideways_offset():
+    arm = ArmServo(model("left"), hover=(0, 0, 0.0))
+    start = kin.tcp_position(Q0) + BASES["left"]
+    arm.lifting = True
+    arm.lift_goal = start + np.array([0.04, -0.03, 0.08])
+    dq = arm.step(Q0)
+    moved = kin.tcp_position(Q0 + dq * 0.05) + BASES["left"] - start
+    assert moved[2] > 0.0
+    assert abs(moved[0]) < 0.4 * abs(moved[2])
+    assert abs(moved[1]) < 0.4 * abs(moved[2])
+
+
 def test_unseen_marker_gives_zero_motion():
     ds = make()
     dql, dqr, _ = ds.step(Q0, Q0, 0.05)
@@ -120,3 +142,20 @@ def test_stacked_arm_distance_matches_model():
     q = np.zeros(dual.nv); q[dual.left_cols] = ql; q[dual.right_cols] = qr
     assert abs(stacked_distance(dual)(ql, qr) - dual.min_arm_distance(q)) < 1e-12
     assert stacked_distance(dual)(ql, qr) > 0.0
+
+
+def test_a_moved_marker_is_followed_after_repeated_rejections():
+    arm = ArmServo(None)
+    old, new = np.array([0.3, 0.2, 1.0]), np.array([0.34, 0.2, 1.0])
+    for _ in range(50):
+        assert arm.observe(old)
+    results = [arm.observe(new) for _ in range(arm.reset_after)]
+    assert results == [False] * (arm.reset_after - 1) + [True]
+    assert np.allclose(arm.kf.position, new)
+
+
+def test_grip_reason_gates_the_lift():
+    assert grip_reason({"left": 0.4, "right": 0.5}, 0.08, 0.72) is None
+    assert "missing" in grip_reason({"left": 0.4, "right": None}, 0.08, 0.72)
+    assert "closed on nothing" in grip_reason({"left": 0.8, "right": 0.5}, 0.08, 0.72)
+    assert "still open" in grip_reason({"left": 0.4, "right": 0.02}, 0.08, 0.72)
