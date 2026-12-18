@@ -74,3 +74,70 @@ def test_no_joint_state_fails():
     f.read = lambda: {}
     r = Handoff(f.switch, f.read, f.hold, sleep=f.sleep, clock=f.clock).to_effort()
     assert not r.ok and "no joint state" in r.reason and not f.calls
+
+
+def test_hold_before_switch_orders_calls():
+    f = Fake()
+    r = f.handoff(hold_before_switch=True).to_effort()
+    assert r.ok and [c[0] for c in f.calls] == ["hold", "switch"]
+
+
+def test_hold_before_switch_failure_never_switches():
+    f = Fake(hold_ok=False)
+    r = f.handoff(hold_before_switch=True).to_effort()
+    assert not r.ok and "before the switch" in r.reason and not any(c[0] == "switch" for c in f.calls)
+
+
+def test_hold_before_switch_does_not_apply_to_position():
+    f = Fake()
+    r = f.handoff(hold_before_switch=True).to_position()
+    assert r.ok and ("hold",) not in f.calls
+
+
+def test_slow_switch_fails():
+    f = Fake()
+    orig = f.switch
+    f.switch = lambda a, d: (f.sleep(0.8), orig(a, d))[1]
+    r = f.handoff(switch_timeout_s=0.5).to_effort()
+    assert not r.ok and "took" in r.reason
+    assert f.handoff(switch_timeout_s=1.0).to_effort().ok
+
+
+def test_abort_check_stops_during_settle_and_names_reason():
+    f = Fake()
+    reads = {"n": 0}
+    orig = f.read
+    f.read = lambda: (reads.update(n=reads["n"] + 1), orig())[1]
+    r = f.handoff(abort_check=lambda: "force 62 N over the 60 N limit" if reads["n"] > 3 else None).to_effort()
+    assert not r.ok and r.reason.startswith("abort_check: force 62") and r.samples <= 5
+
+
+def test_abort_check_before_hold_skips_the_hold():
+    f = Fake()
+    r = f.handoff(abort_check=lambda: "e-stop").to_effort()
+    assert not r.ok and "e-stop" in r.reason and ("hold",) not in f.calls
+
+
+def test_on_fail_called_once_with_result_and_errors_do_not_hide_it():
+    f = Fake(switch_ok=False)
+    seen = []
+    r = f.handoff(on_fail=seen.append).to_effort()
+    assert not r.ok and seen == [r] and "on_fail called" in r.steps
+
+    def boom(_):
+        raise RuntimeError("brake failed")
+    r2 = Fake(drift_per_read=0.05).handoff(on_fail=boom).to_effort()
+    assert not r2.ok and "moved" in r2.reason and any("raised RuntimeError" in s for s in r2.steps)
+
+
+def test_on_fail_not_called_on_success():
+    f = Fake()
+    seen = []
+    assert f.handoff(on_fail=seen.append).to_effort().ok and not seen
+
+
+def test_lost_joint_state_fails_instead_of_reading_as_no_drift():
+    f = Fake()
+    reads = iter([{"j1": 1.0}])
+    r = Handoff(f.switch, lambda: next(reads, {}), f.hold, sleep=f.sleep, clock=f.clock).to_effort()
+    assert not r.ok and "joint state lost" in r.reason
