@@ -14,7 +14,7 @@ After the dependencies in [Installation](#installation) are installed:
 ```bash
 git clone https://github.com/darshmenon/UR3_ROS2_PICK_AND_PLACE.git && cd UR3_ROS2_PICK_AND_PLACE
 GZ_VERSION=harmonic colcon build --symlink-install --cmake-args -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-source install/setup.bash && bash ur_mtc_pick_place_demo/scripts/robot.sh   # add USE_GAZEBO_GUI=false for headless
+source install/setup.bash && bash ur_mtc_pick_place_demo/scripts/robot.sh   # add USE_GAZEBO_GUI=false to run without a window
 ```
 
 ### What is in it
@@ -55,6 +55,27 @@ Related: the same idea of a classical controller as reference with learned polic
 </details>
 
 ---
+
+**Contents**
+- [Demo](#demo)
+- [Installation](#installation)
+- [MoveIt Task Constructor Setup](#moveit-task-constructor-setup)
+- [How the Planning Scene and MTC Work](#how-the-planning-scene-and-mtc-work)
+- [Launch Instructions](#launch-instructions)
+- [Supported Grippers](#supported-grippers)
+- [Move the Arm from CLI](#move-the-arm-from-cli)
+- [Full Autonomous Pipeline](#full-autonomous-pipeline)
+- [Grasp Detection (ur_grasp)](#grasp-detection-urgrasp)
+- [UR3 Reinforcement Learning (SAC)](#ur3-reinforcement-learning-sac)
+- [Force Control / Compliant Grasping (`ur_force_control`)](#force-control--compliant-grasping-urforcecontrol)
+- [Behavior Tree Task Planner (`ur_bt_planner`)](#behavior-tree-task-planner-urbtplanner)
+- [Conveyor Belt Simulation (`ur_conveyor`)](#conveyor-belt-simulation-urconveyor)
+- [Dual-Arm Support](#dual-arm-support)
+- [Visualization & Logging](#visualization--logging)
+- [Gripper Benchmark (`testing/`)](#gripper-benchmark-testing)
+- [VLM Target Selection and Grasp Comparison](#vlm-target-selection-and-grasp-comparison)
+- [Future Scope / Work in Progress](#future-scope--work-in-progress)
+- [Limits](#limits)
 
 ## Demo
 
@@ -216,7 +237,7 @@ Server settings (crop box, mount table, floor, ROI cloud) are in `ur_mtc_pick_pl
 ```bash
 source install/setup.bash
 bash ur_mtc_pick_place_demo/scripts/robot.sh              # GUI
-USE_GAZEBO_GUI=false bash ur_mtc_pick_place_demo/scripts/robot.sh   # headless
+USE_GAZEBO_GUI=false bash ur_mtc_pick_place_demo/scripts/robot.sh   # no window
 ```
 
 That script just runs three launches in order (sim+MoveIt → planning scene server → pick/place task). Success looks like `Task executed successfully`. Occasional execute `-3` is RRTConnect random-seed variance, not a bug — rerun, or use the MTC retry wrapper (`ur_bt_planner`, see [its README](ur_bt_planner/README.md)) for automatic retry.
@@ -300,7 +321,7 @@ Starts move_group + RViz with `ompl` (default) and `pilz_industrial_motion_plann
 
 Cartesian (straight-line) moves: RViz **Cartesian Path** tab, or Pilz `LIN`/`PTP`/`CIRC` planners. Configs: `moveit_config/config/ompl_planning.yaml`, `pilz_cartesian_limits.yaml`.
 
-To attach RViz/MoveIt to a sim already running headless, use `moveit_config move_group.launch.py` with `use_move_group`/`use_rviz`/`use_sim_time` flags instead.
+To attach RViz/MoveIt to a sim already running without a window, use `moveit_config move_group.launch.py` with `use_move_group`/`use_rviz`/`use_sim_time` flags instead.
 
 Wait ~10-15s after launch, then confirm:
 
@@ -403,7 +424,7 @@ ros2 launch ur_rl_training rl_policy.launch.py model_path:=ur_rl_training/models
 
 Key params: `action_scale` (0.1), `step_dt` (0.01), `control_rate_hz` (100), `phase` (0-3); object position auto-overridden by perception/grasp topics when running.
 
-Headless eval: `python3 ur_rl_training/scripts/eval_headless.py --model <path> --episodes 20`.
+Eval without a window: `python3 ur_rl_training/scripts/eval_headless.py --model <path> --episodes 20`.
 
 Compare training runs (reads all `ur_rl_training/logs/*/evaluations.npz`, no launch needed):
 
@@ -450,7 +471,7 @@ Use `arm_controller` for MoveIt. Joint impedance holds pose via `/joint_impedanc
 
 *MuJoCo, not Gazebo: a 20 kN/m wall, settles at 5.6 N against a 5 N target; the estimate reads 5.0 N. MP4: `assets/gifs/admittance_press_mujoco.mp4`.*
 
-**Peg in hole (Cartesian impedance + spiral search).** In headless Gazebo the UR3 holds a peg over a hole and pushes it in. If the peg lands on the top face (axial force up, depth about 0), the task node spirals around the nominal hole until `hole_found` (axial force low, depth > 3 mm). Control law and spiral: `ur_force_control/admittance.py`.
+**Peg in hole (Cartesian impedance + spiral search).** In Gazebo without a window the UR3 holds a peg over a hole and pushes it in. If the peg lands on the top face (axial force up, depth about 0), the task node spirals around the nominal hole until `hole_found` (axial force low, depth > 3 mm). Control law and spiral: `ur_force_control/admittance.py`.
 
 <table>
   <tr>
@@ -471,7 +492,7 @@ Force plots are `assets/gifs/peg_in_hole_ur3*_forces.png`, with raw data in the 
 ```bash
 python3 ur_force_control/scripts/record_peg_in_hole.py --out assets/gifs/peg_in_hole_ur3_spiral.gif --offset-x 0.004 --search
 ```
-Runs the sim headless, films the close-up camera, and writes the GIF, CSV and force plot. Forces come from the joint-effort estimate, so they are relative, not calibrated.
+Runs the sim without a window, films the close-up camera, and writes the GIF, CSV and force plot. Forces come from the joint-effort estimate, so they are relative, not calibrated.
 
 ---
 
@@ -762,3 +783,11 @@ Decided from what actually blocks picks today vs what only matters after sim is 
 - **VLA fine-tune, not stock OpenVLA.** Prefer OpenVLA-OFT ([arXiv:2502.19645](https://arxiv.org/abs/2502.19645)) or π₀.₅ ([openpi](https://github.com/Physical-Intelligence/openpi)) from the existing LeRobot export. Collector does not write RLDS yet; write the observation/action contract before either training run.
 
 Contributions welcome, especially around sim stability, false-success scoring, and perception-to-action integration.
+
+## Limits
+
+- **Simulation only.** Gazebo and MuJoCo; the arm has not been tested on real hardware.
+- **No scored reinforcement-learning policy is claimed.** The SAC training in MuJoCo and its path to Gazebo are a pipeline, not a measured result.
+- **Force control on stiff contact.** In the 2026-12-14 rigid-wall test, 8 of 8 admittance and hybrid runs hit the 60 N limit, with peaks of 167 to 238 N. A slower approach and hybrid mode changed nothing, so the cause is the stiff contact under the position-interface servo, not the gains. A soft pad (measured 19.7 kN/m) held 5 N in the admittance run (10 of 10), while the position-only controller held 0 of 10.
+- **One run each for some checks.** The position-admittance node on the Gazebo pad was run once live (2 N held at 2.00 N, std 0.08, peak 7.1 N at first contact).
+- **Platform notes.** STOMP is not packaged for ROS 2 Humble, so the planner is left out there.
