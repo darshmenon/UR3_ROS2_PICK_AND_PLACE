@@ -28,6 +28,7 @@ def main():
     ap.add_argument("--dry-run-node", action="store_true")
     ap.add_argument("--f-target", type=float, default=2.0)
     ap.add_argument("--abort-force", type=float, default=10.0)
+    ap.add_argument("--damping", type=float, default=1000.0, help="virtual damping; approach speed is f_target / damping")
     ap.add_argument("--pad-stiffness", type=float, default=20000.0)
     ap.add_argument("--domain", type=int, default=79)
     args = ap.parse_args()
@@ -72,7 +73,7 @@ def main():
         dry = "true" if args.dry_run_node else "false"
         procs.append(pa.start(
             f"ros2 launch ur_force_control position_admittance.launch.py dry_run:={dry} f_target:={args.f_target} "
-            f"abort_force:={args.abort_force} tip_frame:=peg_tip wrench:=/peg_ft use_sim_time:=true "
+            f"abort_force:={args.abort_force} damping:={args.damping} tip_frame:=peg_tip wrench:=/peg_ft use_sim_time:=true "
             "command:=/arm_controller/joint_trajectory", env, out / "node.log"))
         t_launch = rig.now()
         zs = []
