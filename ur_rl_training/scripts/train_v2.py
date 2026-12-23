@@ -27,6 +27,10 @@ os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 # ur_rl_training/policy_node.py.
 sys.modules["triton"] = None
 
+# TensorBoard logging pulls in TensorFlow if it is installed, and loading it here hangs at full CPU before training
+# starts. TensorBoard works without it.
+sys.modules["tensorflow"] = None
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 

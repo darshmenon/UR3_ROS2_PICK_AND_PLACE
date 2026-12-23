@@ -9,7 +9,7 @@
       <collision name="collision">
         <geometry><box><size>0.05 0.05 0.05</size></box></geometry>
         <surface>
-          <friction><ode><mu>1.5</mu><mu2>1.5</mu2></ode></friction>
+          <friction><ode><mu>1.5</mu><mu2>1.5</mu2></ode><bullet><friction>2.0</friction><friction2>2.0</friction2></bullet><torsional><coefficient>0.5</coefficient></torsional></friction>
           <contact><ode><kp>1e5</kp><kd>50</kd><max_vel>0.05</max_vel><min_depth>0.0005</min_depth></ode></contact>
         </surface>
       </collision>

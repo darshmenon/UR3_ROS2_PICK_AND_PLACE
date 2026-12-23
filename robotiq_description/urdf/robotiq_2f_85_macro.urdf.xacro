@@ -182,6 +182,13 @@
                         <mu1>100000.0</mu1>
                         <mu2>100000.0</mu2>
                     </ode>
+                    <bullet>
+                        <friction>2.0</friction>
+                        <friction2>2.0</friction2>
+                    </bullet>
+                    <torsional>
+                        <coefficient>0.5</coefficient>
+                    </torsional>
                     </friction>
                     <contact>
                     <ode>
@@ -218,6 +225,13 @@
                         <mu1>100000.0</mu1>
                         <mu2>100000.0</mu2>
                     </ode>
+                    <bullet>
+                        <friction>2.0</friction>
+                        <friction2>2.0</friction2>
+                    </bullet>
+                    <torsional>
+                        <coefficient>0.5</coefficient>
+                    </torsional>
                     </friction>
                     <contact>
                     <ode>

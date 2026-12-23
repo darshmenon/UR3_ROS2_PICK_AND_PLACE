@@ -58,6 +58,10 @@
         <collision name="${link_name}_collision">
           <surface>
             <friction>
+              <bullet>
+                <friction>2.0</friction>
+                <friction2>2.0</friction2>
+              </bullet>
               <torsional>
                 <coefficient>0.456</coefficient>
                 <use_patch_radius>true</use_patch_radius>
