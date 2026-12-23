@@ -7,7 +7,8 @@
        ~/status          String          pressing, done, or stopped: <reason>
 params: dry_run (true: compute and log only), tip_frame, joints, f_target (2 N), abort_force (10 N), expected_contact
 (m below the start pose where contact is expected), max_depth (m allowed past that), mass, damping, duration, follow_tol
-(rad the measured joints may lag the last command before it stops, live only),
+(rad the measured joints may lag the last command before it stops, live only), jerk_limit (m/s^3 cap on the z command, 0 = off), approach_accel (m/s^2, 0 = off) and v_touch (m/s)
+for the approach-speed schedule,
 command_time (time_from_start of each streamed point), rate_hz, bias_s (free-space seconds averaged for the bias)
 The force is the magnitude of the change from the bias, as in the Gazebo press test, so a wrong sensor sign cannot make it
 press harder; the abort force and the depth limit bound the rest. After done or a stop it sends the start pose once.
@@ -24,7 +25,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from ur_force_control.position_admittance import PositionAdmittance
+from ur_force_control.position_admittance import PeakHold, PositionAdmittance
 from ur_force_control.press_core import pinocchio_fk
 
 JOINTS = ["shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"]
@@ -43,10 +44,15 @@ class PositionAdmittanceNode(Node):
                        duration=float(p("duration", 30.0).value))
         self.cmd_time = float(p("command_time", 0.05).value)
         self.follow_tol = float(p("follow_tol", 0.05).value)
+        self.kw["jerk_limit"] = float(p("jerk_limit", 0.0).value)       # m/s^3 on the z command, 0 = off
+        self.kw["approach_accel"] = float(p("approach_accel", 0.0).value)   # m/s^2 approach schedule near the face, 0 = off
+        self.kw["v_touch"] = float(p("v_touch", 0.004).value)           # m/s allowed at the face when the schedule is on
         self.dt = 1.0 / float(p("rate_hz", 100.0).value)
         self.bias_s = float(p("bias_s", 1.0).value)
         self.urdf, self.q, self.core, self.bias_samples = None, None, None, []
         self.total = 0.0
+        self.total_peak = PeakHold()
+        self.tripped_at = 0.0
         self.bias, self.force, self.force_stamp, self.t0, self.last, self.sent_retreat = None, 0.0, None, None, None, False
         self.pub = self.create_publisher(JointTrajectory, "~/command", 10)
         self.status_pub = self.create_publisher(String, "~/status", 10)
@@ -71,9 +77,15 @@ class PositionAdmittanceNode(Node):
         else:
             self.force = float(abs(f[2] - self.bias[2]))
             self.total = float(np.linalg.norm(f - self.bias))
+            self.total_peak.update(self.total)
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
+
+    def tick_total(self, peak):
+        """Largest all-axes force since the last tick; kept so the stop message names the value that tripped it."""
+        self.tripped_at = max(peak, self.total)
+        return self.tripped_at
 
     def say(self, text):
         self.status_pub.publish(String(data=text))
@@ -107,7 +119,7 @@ class PositionAdmittanceNode(Node):
             return
         now = self.now()
         age = (self.get_clock().now() - self.force_stamp).nanoseconds * 1e-9
-        c = self.core.step(now - self.t0, now - self.last, self.force, age, self.q, total=self.total)
+        c = self.core.step(now - self.t0, now - self.last, self.force, age, self.q, total=self.tick_total(self.total_peak.take()))
         self.last = now
         self.say(c.status)
         if c.q is not None:
@@ -115,7 +127,7 @@ class PositionAdmittanceNode(Node):
             return
         if not self.sent_retreat:
             self.sent_retreat = True
-            self.get_logger().warn(f"{c.status}: retreating to the start pose" + (" (dry run, not sent)" if self.dry else ""))
+            self.get_logger().warn(f"{c.status} (z {self.force:.2f} N, all axes peak {self.tripped_at:.2f} N): retreating to the start pose" + (" (dry run, not sent)" if self.dry else ""))
             self.send(self.core.q0, 3.0)
 
 

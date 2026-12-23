@@ -32,6 +32,8 @@ class PressConfig:
     window: float = 3.0            # s at the end of the trial used for the steady force
     slide: float = 0.02            # hybrid mode: m slid along y while pressing
     slide_start: float = 6.0       # hybrid mode: s when the slide begins, after contact has settled
+    approach_accel: float = 0.0    # admittance mode: m/s^2 deceleration schedule near the face, 0 = off
+    v_touch: float = 0.004         # admittance mode: m/s descent speed allowed at the face when the schedule is on
 
     @property
     def speed(self):
@@ -83,7 +85,15 @@ class PressTrial:
         if self.mode == "position":
             self.z = max(c.surface_z - c.overshoot, self.z - c.speed * dt)
             return self.z
+        z_prev = float(self.adm.pos[2])
         pos = self.adm.step([0.0, 0.0, force - c.f_target], self.adm.pos, dt)
+        if c.approach_accel > 0.0 and dt > 0.0:
+            # descent speed allowed at height d above the face: sqrt(2 a d) + v_touch
+            vmax = math.sqrt(2.0 * c.approach_accel * max(z_prev - c.surface_z, 0.0)) + c.v_touch
+            if self.adm.vel[2] < -vmax:
+                self.adm.vel[2] = -vmax
+                self.adm.pos[2] = z_prev - vmax * dt
+                pos = self.adm.pos
         floor = c.surface_z - c.max_depth
         if pos[2] <= floor:
             self.hit_depth_limit = True

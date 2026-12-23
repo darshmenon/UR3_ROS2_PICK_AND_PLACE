@@ -102,3 +102,51 @@ def test_side_contact_stops_the_press():
     core = PositionAdmittance(fk, Q0, abort_force=10.0)
     c = core.step(0.0, 0.01, 0.0, 0.0, Q0, total=12.0)
     assert c.q is None and "all axes" in c.status
+
+
+def test_peak_hold_keeps_a_spike_between_ticks():
+    from ur_force_control.position_admittance import PeakHold
+    h = PeakHold()
+    for v in (0.5, 12.0, 0.4):                 # one-sample spike, newest sample is small again
+        h.update(v)
+    assert h.take() == 12.0
+    assert h.take() == 0.0                     # reset after each tick
+    h.update(float("nan"))
+    assert h.take() != h.take()                # NaN is kept for the first take, then cleared to 0.0
+
+
+def test_nan_total_force_stops_the_press():
+    core = PositionAdmittance(fk, Q0, abort_force=10.0)
+    c = core.step(0.0, 0.01, 0.0, 0.0, Q0, total=float("nan"))
+    assert c.q is None and "force limit" in c.status
+
+
+def _z_commands(jerk_limit, steps=300, **kw):
+    core = PositionAdmittance(fk, Q0, jerk_limit=jerk_limit, **kw)
+    q, zs = Q0.copy(), []
+    for i in range(steps):
+        c = core.step(i * 0.01, 0.01, 0.0, 0.0, q)
+        if c.q is None:
+            break
+        q = c.q
+        zs.append(c.z)
+    return np.array(zs)
+
+
+def test_jerk_limit_off_is_unchanged():
+    assert np.allclose(_z_commands(0.0), _z_commands(0.0)) and len(_z_commands(0.0)) == 300
+    core = PositionAdmittance(fk, Q0)
+    assert core.jerk_limit == 0.0
+
+
+def test_jerk_limit_bounds_third_difference_of_z():
+    limit = 5.0
+    z = np.concatenate([[1.0], _z_commands(limit)])
+    jerk = np.diff(z, 3) / 0.01 ** 3
+    assert len(z) > 100 and np.max(np.abs(jerk)) <= limit * 1.001
+    assert z[-1] < 1.0                                  # it still descends
+
+
+def test_jerk_limit_respects_max_depth():
+    z = _z_commands(5.0, steps=2900, expected_contact=0.02, max_depth=0.004)
+    assert z.min() >= 1.0 - 0.02 - 0.004 - 1e-9

@@ -45,6 +45,15 @@ ros2 service call /dual_marker_servo/look_down std_srvs/srv/Trigger {}
 ros2 service call /dual_marker_servo/start std_srvs/srv/Trigger {}
 ```
 
+Grasping the bar (one run each, 2026-12-15, not a benchmark): `dual_marker.world` has the markers flat on the table, so `descend` stops at the table. Use `world_file:=dual_handover.world` (or `dual_handover_stand.world`, bar on two posts) and start the node with the marker guesses on the bar top and the size of the black pattern, which is 0.04 m on the 0.05 m patch (0.05 makes every depth 25% too far and the filter rejects the markers):
+
+```bash
+ros2 run ur_visual_servo dual_marker_servo_node.py --ros-args -p marker_size:=0.04 \
+  -p left_marker_guess:="[0.20,0.10,1.156]" -p right_marker_guess:="[0.20,-0.10,1.156]"   # stand world: z 1.186
+```
+
+With these the hover settled to about 6 mm. Open: with `tool_heading:=1.5708` the fingers square to the bar but the end markers leave the wrist camera view, and the grasp and lift were not completed with this servo. `lift` refuses to start when a finger reads open or empty (`grip_reason()`).
+
 Sim result: both tool tips reach the marker XY within 1 mm and the hover height within about 8 mm once the filter coasts through brief marker loss.
 
 <p align="center"><img src="../assets/gifs/dual_marker_servo.gif" alt="Two UR3 arms servoing to two ArUco markers from their wrist cameras" width="560"></p>
