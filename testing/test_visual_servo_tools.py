@@ -14,7 +14,7 @@ def _marker_image(marker_id, size):
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ur_visual_servo"))
 from ur_visual_servo.dls_ik import damping_for, dls_step  # noqa: E402
 from ur_visual_servo.kalman import PositionKalman  # noqa: E402
-from ur_visual_servo.marker_pose import detect_marker_poses, reprojection_error, rvec_to_matrix, viewing_angle  # noqa: E402
+from ur_visual_servo.marker_pose import consistent_sample, detect_marker_poses, reprojection_error, rvec_to_matrix, viewing_angle  # noqa: E402
 from ur_visual_servo.pbvs import pbvs_twist, rotation_error  # noqa: E402
 
 D, A = [0.1519, 0, 0, 0.11235, 0.08535, 0.0819], [0, -0.24365, -0.21325, 0, 0, 0]
@@ -32,6 +32,28 @@ def fk(q):
 
 def jac(q, eps=1e-6):
     return np.column_stack([(fk(q + eps * e) - fk(q - eps * e)) / (2 * eps) for e in np.eye(6)])
+
+
+def test_consistent_sample_rejects_a_flipped_marker_height():
+    hist = []
+    good = np.array([0.20, 0.10, 1.156])
+    accepted = None
+    for _ in range(4):
+        accepted, hist = consistent_sample(hist, good + [0.001, 0.0, 0.0])
+    assert accepted is not None and abs(accepted[2] - 1.156) < 0.01
+    flipped, hist = consistent_sample(hist, good + [0.0, 0.0, -0.042])
+    assert flipped is None
+    again, hist = consistent_sample(hist, good)
+    assert again is not None and abs(again[2] - 1.156) < 0.01
+
+
+def test_consistent_sample_recovers_from_early_flipped_poses():
+    hist, good = [], np.array([0.30, 0.20, 1.056])
+    for _ in range(4):
+        _, hist = consistent_sample(hist, good + [0.0, 0.0, 0.034])
+    for _ in range(8):
+        accepted, hist = consistent_sample(hist, good)
+    assert accepted is not None and np.allclose(accepted, good)
 
 
 def test_kalman_smooths_and_gates():
@@ -178,6 +200,54 @@ def test_static_kalman_does_not_drift_when_blind():
         assert (drift > 0.1) == expect_drift
         if static:
             assert np.allclose(kf.velocity, 0.0)
+
+
+def test_high_hover_reaches_the_marker_with_orientation_hold_enabled():
+    """The dual hover sits ~0.18 m above the marker. Holding attitude there stalls short of the target."""
+    from ur_visual_servo import ur3_kinematics as k
+    from ur_visual_servo.dual_servo import ArmModel, ArmServo
+    R = np.diag([-1.0, -1.0, 1.0]); t = np.array([0.0, 0.45, 1.015]); off = (0, 0, 0.145)
+    Rb = np.block([[R, np.zeros((3, 3))], [np.zeros((3, 3)), R]])
+    q = np.array([-1.361, -0.885, -0.022, -0.599, -1.562, 1.776])
+    heading = 1.5708
+    x = np.array([np.cos(heading), np.sin(heading), 0.0]); z = np.array([0.0, 0.0, -1.0])
+    R_des = np.column_stack([x, np.cross(z, x), z])
+    m = ArmModel(tcp=lambda q: R @ k.tcp_position(q, off) + t, jacobian=lambda q: R @ k.position_jacobian(q, off),
+                 lower=k.LOWER, upper=k.UPPER, rot_error=lambda q: rotation_error(R @ k.fk(q)[:3, :3], R_des),
+                 jacobian6=lambda q: Rb @ k.pose_jacobian(q, off))
+    arm = ArmServo(m, hover=(0, 0, 0.18))
+    arm.observe(np.array([0.20, 0.10, 1.156]))
+    for _ in range(400):
+        q = q + arm.step(q) * 0.05
+    assert np.linalg.norm(arm.error(q)) < 0.008
+
+
+def test_lift_holds_the_grasped_attitude():
+    """A position-only lift tilts the tool. Holding the grasp attitude keeps the pads flat while the TCP rises."""
+    from ur_visual_servo import ur3_kinematics as k
+    from ur_visual_servo.dual_servo import ArmModel, ArmServo
+    R = np.diag([-1.0, -1.0, 1.0]); t = np.array([0.0, 0.45, 1.015]); off = (0, 0, 0.145)
+    Rb = np.block([[R, np.zeros((3, 3))], [np.zeros((3, 3)), R]])
+    q, ok = k.look_down_q(R.T @ (np.array([0.20, 0.10, 1.28]) - t), np.array([-0.1, -1.63, 0, 1.82, 0, 1.28]))
+    assert ok
+    R0 = R @ k.fk(q)[:3, :3]
+    m = ArmModel(tcp=lambda q: R @ k.tcp_position(q, off) + t, jacobian=lambda q: R @ k.position_jacobian(q, off),
+                 lower=k.LOWER, upper=k.UPPER, rot_error=lambda q: rotation_error(R @ k.fk(q)[:3, :3], R0),
+                 jacobian6=lambda q: Rb @ k.pose_jacobian(q, off))
+    arm = ArmServo(m, hover=(0, 0, -0.02))
+    start = m.tcp(q).copy()
+    arm.lifting = True
+    arm.lift_goal = start + np.array([0.0, 0.0, 0.08])
+    tilt = 0.0
+    for _ in range(800):
+        q = q + arm.step(q) * 0.05
+        tilt = max(tilt, float(np.linalg.norm(rotation_error(R @ k.fk(q)[:3, :3], R0))))
+        if arm.done(q):
+            break
+    end = m.tcp(q)
+    assert end[2] - start[2] > 0.07
+    assert np.linalg.norm(end[:2] - start[:2]) < 0.003
+    assert tilt < 0.05
 
 
 def test_descent_with_orientation_hold_stays_vertical():

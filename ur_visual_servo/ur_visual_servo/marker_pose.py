@@ -54,3 +54,20 @@ def detect_marker_poses(image, camera_matrix, dist_coeffs, marker_size: float,
 
 def rvec_to_matrix(rvec) -> np.ndarray:
     return cv2.Rodrigues(np.asarray(rvec, dtype=float))[0]
+
+
+def consistent_sample(history, sample, max_spread=0.025, need=4, keep=8):
+    """Accept a marker position only when it belongs to the group most recent samples agree on.
+
+    A square marker can produce a second pose about 40 mm off in height. The Kalman gate keeps whichever
+    pose arrived first, so one flipped sample can hold the hover target off the marker. Every sample enters
+    the history; one is accepted only if at least `need` of the last `keep`, and at least half of them, lie
+    within `max_spread` of it. So a few early wrong poses, or a marker that moved, are replaced by the new
+    group instead of being locked in. Returns (median of that group or None, updated history).
+    """
+    z = np.asarray(sample, dtype=float)
+    hist = ([np.asarray(h, dtype=float) for h in history] + [z])[-keep:]
+    group = [h for h in hist if float(np.linalg.norm(h - z)) <= max_spread]
+    if len(group) < need or 2 * len(group) < len(hist):
+        return None, hist
+    return np.median(np.vstack(group[-need:]), axis=0), hist
