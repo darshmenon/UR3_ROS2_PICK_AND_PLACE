@@ -789,5 +789,26 @@ Contributions welcome, especially around sim stability, false-success scoring, a
 - **Simulation only.** Gazebo and MuJoCo; the arm has not been tested on real hardware.
 - **No scored reinforcement-learning policy is claimed.** The SAC training in MuJoCo and its path to Gazebo are a pipeline, not a measured result.
 - **Force control on stiff contact.** In the 2026-12-14 rigid-wall test, 8 of 8 admittance and hybrid runs hit the 60 N limit, with peaks of 167 to 238 N. A slower approach and hybrid mode changed nothing, so the cause is the stiff contact under the position-interface servo, not the gains. A soft pad (measured 19.7 kN/m) held 5 N in the admittance run (10 of 10), while the position-only controller held 0 of 10.
-- **One run each for some checks.** The position-admittance node on the Gazebo pad was run once live (2 N held at 2.00 N, std 0.08, peak 7.1 N at first contact).
+- **One run each for some checks.** The position-admittance node on the 20 kN/m Gazebo pad was run live 10 times (2026-12-20): 9 held 2.000 N with first-contact peaks of 6.5 to 8.5 N, and 1 stopped on the force limit. One pad, simulation only.
 - **Platform notes.** STOMP is not packaged for ROS 2 Humble, so the planner is left out there.
+
+## Works well with
+
+| Repo | How |
+|---|---|
+| [armdoc](https://github.com/darshmenon/armdoc) | find why the arm will not move |
+| [graspdoc](https://github.com/darshmenon/graspdoc) | find why a grasp fails |
+| [trajlens](https://github.com/darshmenon/trajlens) | check planned paths are smooth and in limits |
+| [reachlens](https://github.com/darshmenon/reachlens) | check a target is reachable first |
+| [forcetrace](https://github.com/darshmenon/forcetrace) | judge insert and press tasks from force logs |
+| [armchaos](https://github.com/darshmenon/armchaos) | test how it handles bad joint data |
+| [marker-servo](https://github.com/darshmenon/marker-servo) | ArUco visual servoing |
+| [ctrlbench](https://github.com/darshmenon/ctrlbench) | C++ vs Python control timings |
+| [ur-arm-rl](https://github.com/darshmenon/ur-arm-rl) | uses or checks this repo |
+| [isaac-arms](https://github.com/darshmenon/isaac-arms) | uses or checks this repo |
+| [pickplace-rl-mobile-manipulator](https://github.com/darshmenon/pickplace-rl-mobile-manipulator) | uses or checks this repo |
+| [franka_ros2_robotics](https://github.com/darshmenon/franka_ros2_robotics) | uses or checks this repo |
+| [unified_manip_ros2](https://github.com/darshmenon/unified_manip_ros2) | uses or checks this repo |
+| [RoboCloud-Hub](https://github.com/darshmenon/RoboCloud-Hub) | uses or checks this repo |
+
+More robotics tools and stacks: [github.com/darshmenon](https://github.com/darshmenon?tab=repositories). If this helps you, a star on the repos you use is appreciated.
