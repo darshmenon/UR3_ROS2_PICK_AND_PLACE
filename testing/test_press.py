@@ -248,3 +248,16 @@ def test_hybrid_slides_y_while_z_holds_force():
     assert a.y_offset(cfg.duration) == 0.0 and PressTrial("position", cfg).y_offset(cfg.duration) == 0.0
     for t in np.arange(0.0, 2.0, 0.01):                                        # same z law as plain admittance
         assert h.step(t, 0.01, 3.0, 0.0) == pytest.approx(a.step(t, 0.01, 3.0, 0.0))
+
+
+def test_approach_schedule_off_is_unchanged_and_on_never_exceeds_limit():
+    base = PressConfig(damping=200.0, mass=25.0, f_target=5.0, duration=30.0)
+    sched = PressConfig(damping=200.0, mass=25.0, f_target=5.0, duration=30.0, approach_accel=0.05, v_touch=0.004)
+    _, _, f0, z0 = simulate("admittance", base)
+    _, _, f1, z1 = simulate("admittance", sched)
+    assert PressConfig().approach_accel == 0.0
+    dz = np.abs(np.diff(z1)) / 0.01
+    height = np.array(z1[:-1]) - sched.surface_z
+    limit = np.sqrt(2 * sched.approach_accel * np.maximum(height + 0.0005, 0)) + sched.v_touch + 1e-6
+    assert np.all(dz <= limit + 1e-3)
+    assert max(f1) <= max(f0) + 1e-6

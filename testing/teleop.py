@@ -58,7 +58,7 @@ ARM_JOINTS = [
     "wrist_2_joint",
     "wrist_3_joint",
 ]
-HOME_JOINTS  = [0.0, -1.6663, 0.0, 0.0, 0.0, 0.0]
+HOME_JOINTS  = [-0.1, -1.6315, 0.0, 1.8251, 0.0, 1.2844]   # same as the SRDF home and initial_positions.yaml
 READY_JOINTS = [0.0, -1.6663, 0.0, 0.0, 0.0, 1.0]
 JOINT_LIMITS = [
     (-6.28, 6.28), (-6.28, 6.28), (-3.14, 3.14),
