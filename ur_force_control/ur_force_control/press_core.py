@@ -34,6 +34,14 @@ class PressConfig:
     slide_start: float = 6.0       # hybrid mode: s when the slide begins, after contact has settled
     approach_accel: float = 0.0    # admittance mode: m/s^2 deceleration schedule near the face, 0 = off
     v_touch: float = 0.004         # admittance mode: m/s descent speed allowed at the face when the schedule is on
+    contact_force: float = 0.0     # admittance mode: N that counts as contact, 0 = detection off
+    contact_ticks: int = 3         # consecutive ticks above contact_force before contact is declared
+    contact_freeze: float = 0.05   # s the descent is held at zero after contact
+    contact_damp_gain: float = 3.0 # damping right after contact = gain * damping, decaying back
+    contact_tau: float = 0.5       # s time constant of that decay
+    rate_limit: float = 0.0        # admittance mode: N/s force rise above which descent is stopped, 0 = off
+    passivity: bool = False        # admittance mode: time-domain passivity observer + damping controller on z
+    passivity_max_damp: float = 5.0  # cap of the injected damping, as a multiple of `damping`
 
     @property
     def speed(self):
@@ -42,6 +50,8 @@ class PressConfig:
     def check(self):
         if not min(self.mass, self.damping, self.f_target, self.hover) > 0:       # also false for NaN
             raise ValueError("mass, damping, f_target and hover must be positive")
+        if self.contact_force > 0.0 and self.damping * max(self.contact_damp_gain, 1.0) * MAX_DT / self.mass >= 1.0:
+            raise ValueError("unstable with the contact damping gain: gain * damping * max_dt / mass must be below 1")
         if self.damping * MAX_DT / self.mass >= 1.0:
             raise ValueError("unstable: damping * max_dt / mass must be below 1 for the explicit velocity update")
         if self.hover / self.speed + self.window >= self.duration:
@@ -62,6 +72,46 @@ class PressTrial:
         self.adm = Admittance(mass=np.full(3, cfg.mass), damping=np.full(3, cfg.damping), stiffness=np.zeros(3),
                               max_speed=cfg.speed)
         self.adm.reset([0.0, 0.0, self.z])
+        self._above, self._t_contact, self._prev_force = 0, None, 0.0
+        self._rate = 0.0
+        self._energy = 0.0
+
+    def _passivity_control(self, force, dt):
+        """Hannaford-Ryu style observer on the contact port: W = sum(F * downward speed * dt) is the energy pushed into the
+        environment. A passive environment keeps W >= 0; W < 0 means the loop produced energy (delay, stiff contact), so
+        a damper removes exactly that much on the z velocity, capped at passivity_max_damp * damping."""
+        c = self.cfg
+        v = -float(self.adm.vel[2])
+        self._energy += max(force, 0.0) * v * dt
+        if self._energy < 0.0 and abs(v) > 1e-6:
+            alpha = min(-self._energy / (dt * v * v), c.passivity_max_damp * c.damping)
+            self.adm.vel[2] = self.adm.vel[2] / (1.0 + alpha * dt / c.mass)
+            v2 = -float(self.adm.vel[2])
+            self._energy += alpha * v2 * v2 * dt
+
+    def _contact_update(self, t, dt, force):
+        """Opt-in contact handling; returns True while the descent must be held. Also sets the damping."""
+        c = self.cfg
+        hold = False
+        if c.rate_limit > 0.0 and dt > 0.0:
+            raw = (force - self._prev_force) / dt
+            self._rate += 0.3 * (raw - self._rate)                  # light low-pass on the force rise
+            hold = self._rate > c.rate_limit
+        self._prev_force = force
+        if c.contact_force > 0.0:
+            self._above = self._above + 1 if force > c.contact_force else 0
+            if self._t_contact is None and self._above >= c.contact_ticks:
+                self._t_contact = t
+            if self._t_contact is not None:
+                since = t - self._t_contact
+                hold = hold or since < c.contact_freeze
+                if force < 0.5 * c.contact_force and since > c.contact_freeze:
+                    self._t_contact, self._above = None, 0          # contact lost: re-arm
+                gain = 1.0 + (c.contact_damp_gain - 1.0) * math.exp(-since / c.contact_tau)
+            else:
+                gain = 1.0
+            self.adm.damping[:] = c.damping * gain
+        return hold
 
     def y_offset(self, t):
         """Position-axis reference of the hybrid mode: a ramp along y from slide_start to the end of the trial."""
@@ -86,6 +136,7 @@ class PressTrial:
             self.z = max(c.surface_z - c.overshoot, self.z - c.speed * dt)
             return self.z
         z_prev = float(self.adm.pos[2])
+        hold = self._contact_update(t, dt, force)
         pos = self.adm.step([0.0, 0.0, force - c.f_target], self.adm.pos, dt)
         if c.approach_accel > 0.0 and dt > 0.0:
             # descent speed allowed at height d above the face: sqrt(2 a d) + v_touch
@@ -94,12 +145,25 @@ class PressTrial:
                 self.adm.vel[2] = -vmax
                 self.adm.pos[2] = z_prev - vmax * dt
                 pos = self.adm.pos
+        if c.passivity and dt > 0.0:
+            self._passivity_control(force, dt)
+        if hold and self.adm.vel[2] < 0.0:
+            self.adm.vel[2] = 0.0
+            self.adm.pos[2] = z_prev
+            pos = self.adm.pos
         floor = c.surface_z - c.max_depth
         if pos[2] <= floor:
             self.hit_depth_limit = True
             self.adm.pos[2], self.adm.vel[2] = floor, max(self.adm.vel[2], 0.0)
         self.z = float(self.adm.pos[2])
         return self.z
+
+
+def min_damping(stiffness, loop_period, delay, arm_damping=0.0):
+    """Smallest virtual damping (N s/m) that keeps the haptics bound K < (B + b) / (T + t_d); stiffness in N/m, times in s."""
+    if min(stiffness, loop_period, delay) < 0:
+        raise ValueError("stiffness, loop_period and delay must not be negative")
+    return max(stiffness * (loop_period + delay) - arm_damping, 0.0)
 
 
 def metrics(times, forces, cfg, aborted="", min_samples=100):

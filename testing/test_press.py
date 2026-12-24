@@ -261,3 +261,46 @@ def test_approach_schedule_off_is_unchanged_and_on_never_exceeds_limit():
     limit = np.sqrt(2 * sched.approach_accel * np.maximum(height + 0.0005, 0)) + sched.v_touch + 1e-6
     assert np.all(dz <= limit + 1e-3)
     assert max(f1) <= max(f0) + 1e-6
+
+
+def test_contact_detection_and_rate_limit_off_by_default_and_never_raise_peak():
+    base = PressConfig(damping=200.0, mass=25.0, f_target=5.0, duration=30.0)
+    assert base.contact_force == 0.0 and base.rate_limit == 0.0
+    _, _, f0, _ = simulate("admittance", base)
+    on = PressConfig(damping=200.0, mass=25.0, f_target=5.0, duration=30.0, contact_force=0.5, rate_limit=200.0)
+    trial, _, f1, z1 = simulate("admittance", on)
+    assert not trial.aborted
+    assert max(f1) <= max(f0) + 1e-6
+    assert np.mean(f1[-300:]) == pytest.approx(on.f_target, abs=0.5)
+
+
+def test_contact_damping_gain_is_checked_for_stability():
+    with pytest.raises(ValueError):
+        PressConfig(damping=1000.0, mass=50.0, contact_force=0.5, contact_damp_gain=3.0).check()
+
+
+def test_min_damping_matches_the_stiffness_bound():
+    from ur_force_control.press_core import min_damping
+    assert min_damping(2e4, 0.01, 0.02) == pytest.approx(600.0)
+    assert min_damping(5e4, 0.01, 0.02, arm_damping=100.0) == pytest.approx(1400.0)
+    assert min_damping(10.0, 0.01, 0.0, arm_damping=1e6) == 0.0
+    with pytest.raises(ValueError):
+        min_damping(-1.0, 0.01, 0.0)
+
+
+def test_passivity_observer_off_by_default_and_settles_on_the_target_with_the_schedule():
+    assert PressConfig().passivity is False
+    kw = dict(damping=200.0, mass=25.0, f_target=5.0, duration=40.0, approach_accel=0.05, v_touch=0.004)
+    trial, _, forces, zs = simulate("admittance", PressConfig(passivity=True, **kw), ke=2e5, delay=6)
+    plain, _, f_plain, _ = simulate("admittance", PressConfig(**kw), ke=2e5, delay=6)
+    assert not trial.aborted and not plain.aborted
+    assert all(np.isfinite(zs))
+    assert abs(np.mean(forces[-200:]) - 5.0) <= abs(np.mean(f_plain[-200:]) - 5.0) + 1e-6
+
+
+def test_approach_schedule_cuts_the_first_contact_peak_on_a_stiff_wall():
+    base = PressConfig(damping=200.0, mass=25.0, f_target=5.0, duration=40.0)
+    sched = PressConfig(damping=200.0, mass=25.0, f_target=5.0, duration=40.0, approach_accel=0.05, v_touch=0.004)
+    _, _, f0, _ = simulate("admittance", base, ke=5e4, delay=2)
+    _, _, f1, _ = simulate("admittance", sched, ke=5e4, delay=2)
+    assert max(f1) < 0.5 * max(f0)

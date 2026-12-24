@@ -46,6 +46,8 @@ class PositionAdmittanceNode(Node):
         self.follow_tol = float(p("follow_tol", 0.05).value)
         self.kw["jerk_limit"] = float(p("jerk_limit", 0.0).value)       # m/s^3 on the z command, 0 = off
         self.kw["approach_accel"] = float(p("approach_accel", 0.0).value)   # m/s^2 approach schedule near the face, 0 = off
+        self.kw["contact_force"] = float(p("contact_force", 0.0).value)   # N that counts as contact (freeze + damping ramp), 0 = off
+        self.kw["rate_limit"] = float(p("rate_limit", 0.0).value)       # N/s force rise that stops the descent, 0 = off
         self.kw["v_touch"] = float(p("v_touch", 0.004).value)           # m/s allowed at the face when the schedule is on
         self.dt = 1.0 / float(p("rate_hz", 100.0).value)
         self.bias_s = float(p("bias_s", 1.0).value)

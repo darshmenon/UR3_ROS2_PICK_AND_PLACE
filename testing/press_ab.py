@@ -306,6 +306,8 @@ def main():
     ap.add_argument("--f-target", type=float, default=PressConfig.f_target)
     ap.add_argument("--mass", type=float, default=PressConfig.mass)
     ap.add_argument("--damping", type=float, default=PressConfig.damping)
+    ap.add_argument("--duration", type=float, default=PressConfig.duration,
+                    help="seconds of sim time per trial; raise it when damping is high (free-space speed = f_target / damping)")
     ap.add_argument("--command-time", type=float, default=0.02, help="time_from_start of each streamed joint command")
     ap.add_argument("--domain", type=int, default=79)
     ap.add_argument("--out", default=None)
@@ -319,7 +321,7 @@ def main():
     ap.add_argument("--diagnostic", action="store_true",
                     help="one position trial; exit 0 only if the measured contact stiffness matches --pad-stiffness")
     args = ap.parse_args()
-    cfg = PressConfig(f_target=args.f_target, mass=args.mass, damping=args.damping)
+    cfg = PressConfig(f_target=args.f_target, mass=args.mass, damping=args.damping, duration=args.duration)
     bad = check_args(args, cfg)
     if bad:
         ap.error(bad)

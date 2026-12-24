@@ -45,7 +45,7 @@ class PeakHold:
 class PositionAdmittance:
     def __init__(self, fk, q0, f_target=2.0, abort_force=10.0, expected_contact=0.02, max_depth=0.004,
                  mass=50.0, damping=1000.0, duration=30.0, stale_after=0.1, ik_max_step=0.02, follow_tol=0.05,
-                 jerk_limit=0.0, approach_accel=0.0, v_touch=0.004):
+                 jerk_limit=0.0, approach_accel=0.0, v_touch=0.004, contact_force=0.0, rate_limit=0.0):
         self.fk, self.ik_max_step, self.follow_tol = fk, ik_max_step, follow_tol     # follow_tol None: dry run
         p0, self.rot, _ = fk(np.asarray(q0, dtype=float))
         self.xy = np.asarray(p0[:2], dtype=float).copy()
@@ -53,7 +53,8 @@ class PositionAdmittance:
         self.cfg = PressConfig(surface_z=float(p0[2]) - expected_contact, hover=expected_contact, max_depth=max_depth,
                                f_target=f_target, mass=mass, damping=damping, abort_force=abort_force,
                                stale_after=stale_after, duration=duration,
-                               approach_accel=float(approach_accel), v_touch=float(v_touch))
+                               approach_accel=float(approach_accel), v_touch=float(v_touch),
+                               contact_force=float(contact_force), rate_limit=float(rate_limit))
         self.trial = PressTrial("admittance", self.cfg)
         self.q0 = np.asarray(q0, dtype=float).copy()
         self.q_cmd = self.q0.copy()
