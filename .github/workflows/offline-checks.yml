@@ -1,0 +1,24 @@
+# Manual trigger only: lints the MuJoCo models with mjcf_doctor. Not yet run on GitHub.
+name: offline model checks
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  mjcf-doctor:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install mujoco
+      - run: git clone --depth 1 https://github.com/darshmenon/mjcf_doctor.git /tmp/mjcf_doctor
+      - name: Lint the models (exit 1 only on ERROR)
+        run: |
+          for model in ur_rl_training/models/ur3/ur3.xml ur_rl_training/models/robotiq_2f85/scene.xml; do
+            echo "== $model"
+            PYTHONPATH=/tmp/mjcf_doctor python -m mjcf_doctor "$model"
+          done
