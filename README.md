@@ -1,4 +1,3 @@
-
 # UR Robotic Arm with Robotiq 2-Finger Gripper for ROS 2
 
 Blog post (dev journey, engineering details): [How I'm Building an Autonomous Pick-and-Place System with ROS 2 Jazzy and Gazebo Harmonic](https://medium.com/@darshmenon02/how-i-am-building-an-autonomous-pick-and-place-system-with-ros-2-jazzy-and-gazebo-harmonic-6474cbcc8dc7)
@@ -31,11 +30,11 @@ source install/setup.bash && bash ur_mtc_pick_place_demo/scripts/robot.sh   # ad
 
 Related: the same idea of a classical controller as reference with learned policies measured against it, on a mobile base, is in [pickplace-rl-mobile-manipulator](https://github.com/darshmenon/pickplace-rl-mobile-manipulator).
 
-<details>
-<summary><strong>Table of Contents</strong></summary>
+## Contents
 
+- [Demo](#demo)
 - [Installation](#installation)
-- [Standalone tools](#standalone-tools)
+- [Standalone Tools](#standalone-tools)
 - [MoveIt Task Constructor Setup](#moveit-task-constructor-setup)
 - [How the Planning Scene and MTC Work](#how-the-planning-scene-and-mtc-work)
 - [Launch Instructions](#launch-instructions)
@@ -44,38 +43,16 @@ Related: the same idea of a classical controller as reference with learned polic
 - [Full Autonomous Pipeline](#full-autonomous-pipeline)
 - [Grasp Detection (ur_grasp)](#grasp-detection-ur_grasp)
 - [UR3 Reinforcement Learning (SAC)](#ur3-reinforcement-learning-sac)
-- [Force Control / Compliant Grasping (ur_force_control)](#force-control--compliant-grasping-ur_force_control)
-- [Behavior Tree Task Planner (ur_bt_planner)](#behavior-tree-task-planner-ur_bt_planner)
-- [Conveyor Belt Simulation (ur_conveyor)](#conveyor-belt-simulation-ur_conveyor)
-- [Dual-Arm Support](#dual-arm-support)
-- [Visualization & Logging](#visualization--logging)
-- [Gripper Benchmark (testing/)](#gripper-benchmark-testing)
-- [Future Scope / Work in Progress](#future-scope--work-in-progress)
-
-</details>
-
----
-
-**Contents**
-- [Demo](#demo)
-- [Installation](#installation)
-- [MoveIt Task Constructor Setup](#moveit-task-constructor-setup)
-- [How the Planning Scene and MTC Work](#how-the-planning-scene-and-mtc-work)
-- [Launch Instructions](#launch-instructions)
-- [Supported Grippers](#supported-grippers)
-- [Move the Arm from CLI](#move-the-arm-from-cli)
-- [Full Autonomous Pipeline](#full-autonomous-pipeline)
-- [Grasp Detection (ur_grasp)](#grasp-detection-urgrasp)
-- [UR3 Reinforcement Learning (SAC)](#ur3-reinforcement-learning-sac)
-- [Force Control / Compliant Grasping (`ur_force_control`)](#force-control--compliant-grasping-urforcecontrol)
-- [Behavior Tree Task Planner (`ur_bt_planner`)](#behavior-tree-task-planner-urbtplanner)
-- [Conveyor Belt Simulation (`ur_conveyor`)](#conveyor-belt-simulation-urconveyor)
+- [Force Control / Compliant Grasping (`ur_force_control`)](#force-control--compliant-grasping-ur_force_control)
+- [Behavior Tree Task Planner (`ur_bt_planner`)](#behavior-tree-task-planner-ur_bt_planner)
+- [Conveyor Belt Simulation (`ur_conveyor`)](#conveyor-belt-simulation-ur_conveyor)
 - [Dual-Arm Support](#dual-arm-support)
 - [Visualization & Logging](#visualization--logging)
 - [Gripper Benchmark (`testing/`)](#gripper-benchmark-testing)
 - [VLM Target Selection and Grasp Comparison](#vlm-target-selection-and-grasp-comparison)
 - [Future Scope / Work in Progress](#future-scope--work-in-progress)
 - [Limits](#limits)
+- [Works well with](#works-well-with)
 
 ## Demo
 
